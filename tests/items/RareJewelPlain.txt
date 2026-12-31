@@ -1,0 +1,13 @@
+Item Class: Jewels
+Rarity: Rare
+Doom Spark
+Emerald
+--------
+Item Level: 80
+--------
+10% increased Projectile Damage
+15% increased Evasion Rating
+16% increased Critical Damage Bonus
+Projectiles have 4% chance to Chain an additional time from terrain
+--------
+Place into an allocated Jewel Socket on the Passive Skill Tree. Right click to remove from the Socket.

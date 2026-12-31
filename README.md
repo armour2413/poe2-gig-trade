@@ -1,0 +1,114 @@
+# poe2-gig-trade
+
+A small, native Path of Exile 2 price checker for Linux. Hover an item, press a key, see the price.
+
+| Key | Does |
+|---|---|
+| `Ctrl+D` | Price check the item under the cursor |
+| `Ctrl+E` | Price every reward in the expedition "Runeshape Combinations" panel, or the essences on an imprisoned monster you point at (press again to hide) |
+| `Ctrl+Shift+D`, or ⚙ in the price panel | Settings |
+| `Esc`, or click elsewhere | Close |
+
+The keys also appear at the top of the game for a few seconds when the app starts.
+
+In the price panel, click a stat to include or exclude it. Scroll over a number to change it, or click it to type.
+The search repeats by itself.
+The badges show each modifier's tier, T1 being the best; totals show the tiers of the modifiers they consist of.
+A total such as "total Elemental Resistance" unfolds with a click on ▾, to search for single resistances instead.
+
+## Install
+
+**AppImage:** download one file, make it executable, run it. It needs a 64-bit Linux with glibc 2.36 or newer (Debian 12,
+Ubuntu 23.04, Fedora 37, SteamOS 3.5 or later, and any current rolling distribution).
+
+    chmod +x poe2-gig-trade-x86_64.AppImage
+    ./poe2-gig-trade-x86_64.AppImage
+
+**To build the AppImage** you only need Docker or Podman. Run this again after any change:
+
+    ./packaging/build-appimage.sh        # writes dist/poe2-gig-trade-x86_64.AppImage
+
+The first run prepares a Debian 12 build image, later runs only compile what changed. It runs the tests and stops if one
+fails.
+
+**To build for this computer only:**
+
+Needs Qt 6.4+ (base, declarative), Tesseract 5 with English data, libX11, libXtst, libXi, zlib, CMake and Ninja.
+
+    cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=$HOME/.local
+    cmake --build build
+    cmake --install build
+    poe2-gig-trade
+
+- **The game's font** (Fontin) is downloaded once from its designer, exljbris, on first start. Its licence doesn't allow
+  shipping it here. Until then, or without a connection, the overlay uses your system's serif font.
+- **Allow input when KDE asks.** On first start Plasma asks whether poe2-gig-trade may control input devices. It needs
+  this to press the game's copy key, `Ctrl+C`. Tick "Always allow".
+- **Don't run it beside Exiled Exchange 2 with the same hotkey.** The other program gets the key press. Change the key
+  in the settings or close it. Both also share one trade site rate limit, because that is counted per IP address.
+- The game must run through XWayland (Proton's default), in windowed or borderless mode, with English text.
+
+## Settings
+
+Open them in the game with `Ctrl+Shift+D`, the ⚙ in the price panel, or the tray icon. Changes apply at once and are
+saved to `~/.config/poe2-gig-trade/config.json`. If you edit that file by hand, restart the app.
+
+| Setting | Key in the file | Values |
+|---|---|---|
+| Show prices in | `currency` | `auto` (divine from 1 div up, exalted below), `ex`, `chaos`, `div` |
+| League | `league` | `auto` follows the current challenge league, or a league name |
+| Listings to search | `listing` | `securable` instant buyout, `available` plus in-person, `any` includes offline |
+| Search below my rolls by | `searchRangePercent` | 0 to 50 |
+| Tell me when to convert currency | `convertAlerts` | `true` or `false` |
+| Hotkeys | `priceKey`, `expeditionKey`, `settingsKey` | Active only in the game |
+
+## Where prices come from
+
+- **Official trade site** (`pathofexile.com/api/trade2`): rares, uniques, gems, maps and bases. The headline price is the
+  median of the ten cheapest listings, because the very cheapest are often bait.
+- **Expedition gems** also come from the trade site, because poe.ninja doesn't list them. They fill in one by one in the
+  background, so price checks keep priority, and are remembered for two hours. "Skill: X" without a level shows "under"
+  the level 20 price.
+- **poe.ninja**: currency, runes, uncut gems and other stackables, all other expedition rewards, and a reference price for
+  uniques. Refreshed every 30 minutes. The trade site's bulk exchange requires a login, so it isn't used.
+
+## Jewels
+
+A jewel's price usually comes from two modifiers that suit the same build. `Ctrl+D` first looks for jewels that share all
+but one of the modifiers. The cheapest of those tend to lack the good modifier, so the result is a lower limit ("at least").
+**Find best pair** then prices every two modifiers, at any roll: six searches for four modifiers. These are the lowest asking
+prices, not what jewels sold for. The best pair with at least five listings is highlighted, if it goes for 5 exalted or more. Click a pair to see its listings at your jewel's rolls. Pairs are remembered for two
+hours. A jewel that is wanted for three particular modifiers can be worth more; tick those yourself.
+
+## Corruptions on uniques
+
+**Check corruptions** shows which corruptions of a unique sell for more than a clean copy, and for how much. It compares
+copies with the modifiers ticked above, and groups corrupted listings by what the Vaal Orb added, so it needs about 5 to 8
+searches rather than one per corruption. "from" is a low asking price (the second cheapest of three sellers), not what
+copies sold for. "only 2" means too few sellers to trust it. Click a corruption to see its listings, click it again to go
+back. Results are remembered for two hours. The list doesn't say how likely a corruption is: the game doesn't publish that.
+
+## Price history and convert hints
+
+Checking a currency, rune or other stackable shows its daily prices for the last 30 days (poe.ninja). Hover to read a
+day, click "Price in ..." to switch between chaos, divine and exalted.
+
+Two hints appear in the panel, and once as a desktop notification. Both were checked against the daily prices of six past
+leagues, before trading costs:
+
+- **Divine into chaos**, when a divine buys at least 15% more chaos than 3 days ago. Chaos was worth more 5 days later 24 of
+  33 times: typically +8%, worst case -25%.
+- **Exalted into divine**, from day 3 to day 24 of a league. A divine cost more exalted a week later 22 of 24 times.
+
+The opposite, selling chaos after it jumped, was a coin flip (21 of 42), so there is no hint for it. Past leagues are no
+guarantee for this one. Standard and Hardcore get no hints.
+
+Screenshots are read on your computer and never uploaded. No account or cookie is needed.
+
+## Tests
+
+    ctest --test-dir build --output-on-failure      # LIVE_API=1 adds one real search
+    build/poe2-gig-trade --ocr screenshot.png       # read an expedition panel from a file
+    build/poe2-gig-trade --item item.txt            # show the search built for a copied item
+
+See `THIRD_PARTY.txt` for the sources of bundled data.

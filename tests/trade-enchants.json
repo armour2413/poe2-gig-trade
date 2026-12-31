@@ -1,0 +1,499 @@
+{
+"result": [
+{
+"id": "enchant",
+"entries": [
+{
+"id": "enchant.stat_3261801346",
+"text": "# to Dexterity",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_4080418644",
+"text": "# to Strength",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_328541901",
+"text": "# to Intelligence",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_4220027924",
+"text": "#% to Cold Resistance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3372524247",
+"text": "#% to Fire Resistance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1671376347",
+"text": "#% to Lightning Resistance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2923486259",
+"text": "#% to Chaos Resistance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3639275092",
+"text": "#% increased Attribute Requirements",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_789117908",
+"text": "#% increased Mana Regeneration Rate",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3299347043",
+"text": "# to maximum Life",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_4015621042",
+"text": "#% increased Energy Shield",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3981240776",
+"text": "# to Spirit",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1315743832",
+"text": "#% increased Thorns damage",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_803737631",
+"text": "# to Accuracy Rating",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1050105434",
+"text": "# to maximum Mana",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2694482655",
+"text": "#% to Critical Damage Bonus",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_472520716",
+"text": "#% of Damage taken Recouped as Mana",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_210067635",
+"text": "#% increased Attack Speed (Local)",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3336890334",
+"text": "Adds # to # Lightning Damage",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1444556985",
+"text": "#% of Damage taken Recouped as Life",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_387439868",
+"text": "#% increased Elemental Damage with Attacks",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_709508406",
+"text": "Adds # to # Fire Damage",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1037193709",
+"text": "Adds # to # Cold Damage",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1509134228",
+"text": "#% increased Physical Damage",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_227523295",
+"text": "# to Maximum Power Charges",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2154246560",
+"text": "#% increased Damage",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3429557654",
+"text": "Immune to Maim",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3556824919",
+"text": "#% increased Critical Damage Bonus",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_721014846",
+"text": "You cannot be Hindered",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1436284579",
+"text": "Cannot be Blinded",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3771516363",
+"text": "#% additional Physical Damage Reduction",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1658498488",
+"text": "Corrupted Blood cannot be inflicted on you",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_970213192",
+"text": "#% increased Skill Speed",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3676141501",
+"text": "#% to Maximum Cold Resistance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2162097452",
+"text": "# to Level of all Minion Skills",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3917489142",
+"text": "#% increased Rarity of Items found",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2223678961",
+"text": "Adds # to # Chaos damage",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_818778753",
+"text": "Damage Penetrates #% Lightning Resistance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3417711605",
+"text": "Damage Penetrates #% Cold Resistance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2653955271",
+"text": "Damage Penetrates #% Fire Resistance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2901986750",
+"text": "#% to all Elemental Resistances",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2974417149",
+"text": "#% increased Spell Damage",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1776411443",
+"text": "Break #% increased Armour",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_124859000",
+"text": "#% increased Evasion Rating (Local)",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1999113824",
+"text": "#% increased Evasion and Energy Shield",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1062208444",
+"text": "#% increased Armour (Local)",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3780644166",
+"text": "#% increased Freeze Threshold",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_680068163",
+"text": "#% increased Stun Threshold",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3321629045",
+"text": "#% increased Armour and Energy Shield",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1725749947",
+"text": "Grants # Rage on Hit",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1978899297",
+"text": "#% to all Maximum Elemental Resistances",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_44972811",
+"text": "#% increased Life Regeneration rate",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_548198834",
+"text": "#% increased Melee Strike Range with this weapon",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2482852589",
+"text": "#% increased maximum Energy Shield",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_4078695",
+"text": "# to Maximum Frenzy Charges",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2106365538",
+"text": "#% increased Evasion Rating",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2866361420",
+"text": "#% increased Armour",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_791928121",
+"text": "Causes #% increased Stun Buildup",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2481353198",
+"text": "#% increased Block chance (Local)",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_924253255",
+"text": "#% increased Slowing Potency of Debuffs on You",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_9187492",
+"text": "# to Level of all Melee Skills",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2451402625",
+"text": "#% increased Armour and Evasion",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2763429652",
+"text": "#% chance to Maim on Hit",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1368271171",
+"text": "Gain # Mana per enemy killed",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1011760251",
+"text": "#% to Maximum Lightning Resistance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2250533757",
+"text": "#% increased Movement Speed",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3695891184",
+"text": "Gain # Life per enemy killed",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1798257884",
+"text": "Allies in your Presence deal #% increased Damage",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3984865854",
+"text": "#% increased Spirit",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3057012405",
+"text": "Allies in your Presence have #% increased Critical Damage Bonus",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_707457662",
+"text": "Leech #% of Physical Attack Damage as Mana",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2557965901",
+"text": "Leech #% of Physical Attack Damage as Life",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_737908626",
+"text": "#% increased Critical Hit Chance for Spells",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_185580205",
+"text": "Charms gain # charge per Second",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2200293569",
+"text": "Mana Flasks gain # charges per Second",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2891184298",
+"text": "#% increased Cast Speed",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1102738251",
+"text": "Life Flasks gain # charges per Second",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1515657623",
+"text": "# to Maximum Endurance Charges",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_4095671657",
+"text": "#% to Maximum Fire Resistance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2122183138",
+"text": "# Mana gained when you Block",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_762600725",
+"text": "# Life gained when you Block",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_293638271",
+"text": "#% increased chance to Shock",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2968503605",
+"text": "#% increased Flammability Magnitude",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_480796730",
+"text": "#% to maximum Block chance",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_4081947835",
+"text": "Projectiles have #% chance to Chain an additional time from terrain",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_473429811",
+"text": "#% increased Freeze Buildup",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2321178454",
+"text": "#% Surpassing chance to Pierce a target",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1998951374",
+"text": "Allies in your Presence have #% increased Attack Speed",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_289128254",
+"text": "Allies in your Presence have #% increased Cast Speed",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1545858329",
+"text": "# to Level of all Lightning Spell Skills",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_591105508",
+"text": "# to Level of all Fire Spell Skills",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_4226189338",
+"text": "# to Level of all Chaos Spell Skills",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1600707273",
+"text": "# to Level of all Physical Spell Skills",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_2254480358",
+"text": "# to Level of all Cold Spell Skills",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3175163625",
+"text": "#% increased Quantity of Gold Dropped by Slain Enemies",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_3885405204",
+"text": "Bow Attacks fire # additional Arrows",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_4283407333",
+"text": "# to Level of all Skills",
+"type": "enchant"
+},
+{
+"id": "enchant.stat_1967051901",
+"text": "Loads an additional bolt",
+"type": "enchant"
+}
+]
+}
+]
+}

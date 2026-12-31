@@ -1,0 +1,224 @@
+#pragma once
+#include "corruption.h"
+#include "gamelink.h"
+#include "net.h"
+#include "query.h"
+#include "runepanel.h"
+#include <QAbstractListModel>
+#include <QElapsedTimer>
+#include <QRect>
+#include <memory>
+
+struct Config {
+    QString league = QStringLiteral("auto");
+    QString priceKey = QStringLiteral("Ctrl+D"), expeditionKey = QStringLiteral("Ctrl+E"), settingsKey = QStringLiteral("Ctrl+Shift+D");
+    QString currency = QStringLiteral("auto");   // auto, ex, chaos, div
+    QString listing = QStringLiteral("securable");
+    QString windowTitle = QStringLiteral("Path of Exile 2");
+    double range = 10;
+    bool alerts = true;                          // tell when converting currency looks worthwhile
+    static QString path();
+    void load();
+    void save() const;
+};
+
+class FilterModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    enum Roles { LabelRole = Qt::UserRole + 1, TagRole, EnabledRole, HasValueRole, BoundRole, IsMinRole, GoodnessRole, TiersRole, PartsRole, PartRole, OpenRole, KindRole, ChipRole };
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex & = {}) const override { return int(filters.size()); }
+    QVariant data(const QModelIndex &i, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    void only(const QVector<int> &rows);          // tick these modifiers and no others
+    void reset(const QVector<Filter> &f) { beginResetModel(); filters = f; endResetModel(); }
+    Q_INVOKABLE void toggle(int row);
+    Q_INVOKABLE void setBound(int row, const QString &text);
+    Q_INVOKABLE void nudge(int row, int steps);
+    Q_INVOKABLE void unfold(int row);             // show or hide what a total consists of
+    QVector<Filter> filters;
+private:
+    void enable(int row, bool on);
+signals:
+    void edited();
+};
+
+class App : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool priceVisible READ priceVisible NOTIFY changed)
+    Q_PROPERTY(QRect panel READ panel NOTIFY changed)
+    Q_PROPERTY(double uiScale READ uiScale NOTIFY changed)
+    Q_PROPERTY(QVariantMap item READ item NOTIFY changed)
+    Q_PROPERTY(QAbstractItemModel *filters READ filters CONSTANT)
+    Q_PROPERTY(QVariantList listings READ listings NOTIFY resultsChanged)
+    Q_PROPERTY(QString status READ status NOTIFY resultsChanged)
+    Q_PROPERTY(QString summary READ summary NOTIFY resultsChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY resultsChanged)
+    Q_PROPERTY(bool canOpen READ canOpen NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantMap survey READ survey NOTIFY surveyChanged)
+    Q_PROPERTY(QString league READ league NOTIFY changed)
+    Q_PROPERTY(QString listingType READ listingType NOTIFY changed)
+    Q_PROPERTY(bool settingsVisible READ settingsVisible NOTIFY changed)
+    Q_PROPERTY(QRect settingsArea READ settingsArea NOTIFY changed)
+    Q_PROPERTY(QStringList leagues READ leagues NOTIFY leaguesChanged)
+    Q_PROPERTY(QString currency READ currency NOTIFY changed)
+    Q_PROPERTY(double searchRange READ searchRange NOTIFY changed)
+    Q_PROPERTY(bool alerts READ alerts NOTIFY changed)
+    Q_PROPERTY(QVariantMap keys READ keys NOTIFY changed)
+    Q_PROPERTY(QString settingsNote READ settingsNote NOTIFY changed)
+    Q_PROPERTY(bool welcomeVisible READ welcomeVisible NOTIFY welcomeChanged)
+    Q_PROPERTY(QRect gameArea READ gameArea NOTIFY welcomeChanged)
+    Q_PROPERTY(bool rewardsVisible READ rewardsVisible NOTIFY rewardsChanged)
+    Q_PROPERTY(QRect rewardArea READ rewardArea NOTIFY rewardsChanged)
+    Q_PROPERTY(QVariantList rewards READ rewards NOTIFY rewardsChanged)
+    Q_PROPERTY(QString rewardNote READ rewardNote NOTIFY rewardsChanged)
+public:
+    explicit App(QObject *parent = nullptr);
+    ~App() override;
+    Config config;
+    bool start(QString *error);
+
+    bool priceVisible() const { return m_priceVisible; }
+    QRect panel() const { return m_panel; }
+    double uiScale() const { return m_scale; }
+    QVariantMap item() const { return m_itemInfo; }
+    QAbstractItemModel *filters() { return &m_filters; }
+    QVariantList listings() const { return m_listings; }
+    QString status() const { return m_status; }
+    QString summary() const { return m_summary; }
+    bool busy() const { return m_busy; }
+    bool canOpen() const { return !m_api.browserUrl().isEmpty(); }
+    QVariantMap survey() const { return m_survey; }
+    QString league() const { return m_league; }
+    QString listingType() const { return config.listing; }
+    bool welcomeVisible() const { return m_welcome.isActive(); }
+    QRect gameArea() const { return m_gameArea; }
+    bool rewardsVisible() const { return m_rewardsVisible; }
+    QRect rewardArea() const { return m_rewardArea; }
+    QVariantList rewards() const { return m_rewards; }
+    QString rewardNote() const { return m_rewardNote; }
+    QStringList leagues() const { return m_data.leagues; }
+    void setLeague(const QString &league);
+
+    bool settingsVisible() const { return m_settingsVisible; }
+    QRect settingsArea() const { return m_settingsArea; }
+    QString currency() const { return config.currency; }
+    double searchRange() const { return config.range; }
+    bool alerts() const { return config.alerts; }
+    QVariantMap keys() const;
+    QString settingsNote() const { return m_settingsNote; }
+    Q_INVOKABLE void openSettings();
+    Q_INVOKABLE void closeSettings();            // back to the price check, if there was one
+    Q_INVOKABLE void setSettingsHeight(int h) { m_settingsHeight = h; }
+    Q_INVOKABLE void selectLeague(const QString &league);
+    Q_INVOKABLE void selectCurrency(const QString &currency);
+    Q_INVOKABLE void selectListing(const QString &listing);
+    Q_INVOKABLE void setSearchRange(double percent);
+    Q_INVOKABLE void setAlerts(bool on);
+    Q_INVOKABLE bool setHotkey(const QString &name, int key, int modifiers);
+
+    Q_INVOKABLE void closePanel();
+    Q_INVOKABLE void openInBrowser();
+    Q_INVOKABLE void cycleListing();
+    Q_INVOKABLE void cycleHistoryUnit();
+    // Prices of what matters on this kind of item: every two modifiers of a jewel, every corruption of a unique.
+    Q_INVOKABLE void runSurvey();
+    Q_INVOKABLE void showSurveyRow(int index);   // search for one of them, at this item's rolls
+    Q_INVOKABLE void wantKeyboard(QObject *window);
+    Q_INVOKABLE void releaseKeyboard();
+    Q_INVOKABLE void setPanelHeight(int h) { m_panelHeight = h; }
+
+    // Entry points shared by the hotkeys and the command line.
+    void showItem(const QString &text, bool place = true);
+    QVector<RewardRow> readPanel(const QImage &image, int uiHeight);
+    QVariantList priceRewards(const QVector<RewardRow> &rows) const;
+    void loadDatabases();
+    const StatDb &statDb() const { return m_stats; }
+    const ItemCatalog &catalog() const { return m_catalog; }
+    PriceDb &prices() { return m_prices; }
+    TradeData &tradeData() { return m_data; }
+    TradeApi &api() { return m_api; }
+    QNetworkAccessManager *network() { return &m_nam; }
+
+signals:
+    void changed();
+    void resultsChanged();
+    void surveyChanged();
+    void rewardsChanged();
+    void welcomeChanged();
+    void leaguesChanged();
+    void notify(const QString &text);
+private:
+    void onHotkey(const QString &name);
+    void onClipboard();
+    void search();
+    void closeAll();
+    void saveConfig();
+    void updateItemPrice();
+    void updateHistory();
+    void checkAlerts();
+    void findPairs();
+    void updatePairs();
+    void loadCheck();                            // what is known about corruptions at the ticked rolls
+    void stepCorruptions();
+    void updateCorruptions();
+    void updateSurvey() { if (m_corruptions.isEmpty()) updatePairs(); else updateCorruptions(); }
+    void updateListings();
+    void placeScale(const QRect &game);
+    QString bindHotkeys();                       // returns a problem to show, or nothing
+    const Price *priceOf(const Item &item) const;
+    enum class Scan { Hotkey, Refresh, Watch };
+    void scanRewards(Scan why);
+    void showRewards(const QVector<RewardRow> &rows, const QImage &image, const QRect &game);
+    void hideRewards();
+    void placeRewards();
+    struct RewardPrice { double div = 0; bool upTo = false, pending = false; };
+    RewardPrice rewardPrice(const RewardRow &row, QVector<QPair<QString, int>> *missing = nullptr) const;
+    void setStatus(const QString &s, bool busy);
+    void updateWatch();
+    void welcome();                              // the keys, shown once when the game is in front
+    void endWelcome(bool seen);
+    void applyData();
+
+    QNetworkAccessManager m_nam;
+    TradeData m_data;
+    PriceDb m_prices;
+    TradeApi m_api;
+    StatDb m_stats;
+    ItemCatalog m_catalog;
+    NameMatcher m_names;
+    std::unique_ptr<RunePanelReader> m_reader;
+    std::unique_ptr<GameLink> m_game;
+    FilterModel m_filters;
+    SearchSpec m_spec;
+    QVector<ModPair> m_modPairs;
+    QVariantMap m_survey;
+    QString m_pairError;
+    bool m_pairsWanted = false;
+    QVector<Corruption> m_corruptions;
+    struct CheckedUnique { CorruptionCheck check; qint64 at = 0; };
+    QHash<QString, CheckedUnique> m_checked;     // finished ones, for two hours
+    CorruptionCheck m_check;
+    QString m_checkKey, m_checkError;
+    bool m_checkStarted = false;
+    int m_checkWait = 0;                         // seconds, for the rate limit
+    int m_shownCorruption = -1;                  // the one that is being searched for
+    QTimer m_copyTimeout, m_debounce, m_rescan, m_watch, m_copyPoll, m_market, m_welcome;
+    QElapsedTimer m_clock;
+    QString m_league, m_status, m_summary, m_rewardNote;
+    QString m_itemText, m_settingsNote, m_historyUnit;
+    QRect m_settingsArea, m_gameArea;
+    bool m_welcomed = false;
+    int m_settingsHeight = 0;
+    bool m_settingsVisible = false, m_rebuild = false, m_research = false;
+    QVariantMap m_itemInfo;
+    QVariantList m_listings, m_rewards;
+    QRect m_panel, m_rewardArea;
+    QImage m_rewardImage;           // what the labels were read from, to notice when it changes
+    QVector<QRect> m_rewardRects;
+    QVector<RewardRow> m_rewardRows;
+    double m_rewardScale = 1;
+    double m_scale = 1;
+    int m_panelHeight = 0;
+    bool m_priceVisible = false, m_rewardsVisible = false, m_busy = false, m_waitingCopy = false, m_scanning = false, m_keyboard = false;
+};

@@ -1,0 +1,22 @@
+<RCC>
+  <qresource prefix="/">
+    <file>qml/Main.qml</file>
+    <file>qml/qmldir</file>
+    <file>qml/Theme.qml</file>
+    <file>qml/Label.qml</file>
+    <file>qml/Heading.qml</file>
+    <file>qml/Rule.qml</file>
+    <file>qml/Frame.qml</file>
+    <file>qml/Header.qml</file>
+    <file>qml/Chip.qml</file>
+    <file>qml/PricePanel.qml</file>
+    <file>qml/ModMarks.qml</file>
+    <file>qml/HistoryChart.qml</file>
+    <file>qml/SettingsPanel.qml</file>
+    <file>qml/RewardLabels.qml</file>
+    <file>qml/Welcome.qml</file>
+    <file>data/stats.ndjson</file>
+    <file>data/tiers.json</file>
+    <file>data/corruptions.json</file>
+  </qresource>
+</RCC>

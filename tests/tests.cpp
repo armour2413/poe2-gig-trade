@@ -1,0 +1,450 @@
+#include "app.h"
+#include "gamefont.h"
+#include "modinfo.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QSignalSpy>
+#include <QtTest>
+
+using namespace Qt::StringLiterals;
+
+// Offline by default. LIVE_API=1 also runs one real search (it counts against your rate limit).
+class Tests : public QObject {
+    Q_OBJECT
+    StatDb stats;
+    ItemCatalog catalog;
+    static QByteArray read(const QString &p) { QFile f(QStringLiteral(TEST_DIR "/") + p); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); }
+    Item item(const QString &name) { return *ItemParser(stats, catalog).parse(QString::fromUtf8(read(u"items/"_s + name + u".txt"_s))); }
+    static const Filter *find(const SearchSpec &s, const QString &part) { for (const Filter &f : s.filters) if (f.label.contains(part)) return &f; return nullptr; }
+private slots:
+    void initTestCase()
+    {
+        QFile f(u":/data/stats.ndjson"_s);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QVERIFY(stats.loadBundled(f.readAll()));
+        QVERIFY(stats.size() > 2500);
+        catalog.load(read(u"catalog.json"_s), {});
+        QVERIFY(!catalog.bases.isEmpty());
+    }
+    void parsesEverySample()
+    {
+        const QDir d(QStringLiteral(TEST_DIR "/items"));
+        for (const QString &n : d.entryList({u"*.txt"_s})) {
+            const Item i = item(n.chopped(4));
+            QVERIFY2(!i.base.isEmpty(), qPrintable(n));
+            // Every enabled filter must carry a well-formed trade id.
+            for (const Filter &f : buildSearch(i, 10).filters)
+                for (const QString &id : f.ids) QVERIFY2(id.contains(u'.'), qPrintable(n + u": "_s + id));
+        }
+    }
+    void magicBaseType() { QCOMPARE(item(u"MagicItem"_s).base, u"Temple Maul"_s); }
+    void superiorIsStripped() { QCOMPARE(item(u"NormalItem"_s).base, u"Divine Crown"_s); }
+    void weaponDps()
+    {
+        const Item i = item(u"HighDamageRareItem"_s);
+        QCOMPARE(i.phys, 728.5);
+        QCOMPARE(i.aps, 2.07);
+        const auto s = buildSearch(i, 10);
+        const Filter *f = find(s, u"Physical DPS"_s); // 29% quality is above 20, so nothing is added
+        QVERIFY(f && f->enabled);
+        QCOMPARE(f->value, std::round(728.5 * 2.07));
+    }
+    void resistancesAreSummed()
+    {
+        const auto s = buildSearch(item(u"RareWithImplicit"_s), 10);
+        const Filter *f = find(s, u"total Elemental"_s); // 3 x 8 all res + 15 cold
+        QVERIFY(f && f->enabled);
+        QCOMPARE(f->value, 39.0);
+        QCOMPARE(f->ids, QStringList{u"pseudo.pseudo_total_elemental_resistance"_s});
+    }
+    void reducedStatsFlipSign()
+    {
+        // "20% reduced X" is stored by the trade site as -20% increased X.
+        const auto s = buildSearch(item(u"WandRareItem"_s), 10);
+        const Filter *f = find(s, u"reduced Attribute Requirements"_s);
+        QVERIFY(f);
+        QVERIFY(f->isMin);
+        QCOMPARE(f->sign, -1.0);
+        SearchSpec one = s;
+        one.filters = {*f};
+        one.filters[0].enabled = true;
+        const auto v = one.toJson()["query"_L1].toObject()["stats"_L1].toArray()[0].toObject()["filters"_L1].toArray()[0].toObject()["value"_L1].toObject();
+        QCOMPARE(v["max"_L1].toDouble(), -f->bound);
+        QVERIFY(!v.contains("min"_L1));
+    }
+    void worksWithoutTierLines()
+    {
+        // The same item as a plain copy: no "{ Prefix Modifier ... }" lines, no roll ranges.
+        QString text = QString::fromUtf8(read(u"items/NewExplicitTypeDefinitions.txt"_s)).remove(u'\r');
+        text.remove(QRegularExpression(u"^\\{.*\\}\\n"_s, QRegularExpression::MultilineOption)).remove(QRegularExpression(u"(?<=\\d)\\([\\d.-]+\\)"_s));
+        const auto i = ItemParser(stats, catalog).parse(text);
+        QVERIFY(i && i->unknownMods.isEmpty());
+        QCOMPARE(i->base, u"Gold Amulet"_s);
+        const auto s = buildSearch(*i, 10);
+        for (const QString &part : {u"total Elemental"_s, u"Level of all Spell"_s}) { const Filter *f = find(s, part); QVERIFY2(f && f->enabled, qPrintable(part)); }
+    }
+    void totalsUnfold()
+    {
+        FilterModel m;
+        m.reset(buildSearch(item(u"NewExplicitTypeDefinitions"_s), 10).filters);
+        int total = 0;
+        while (!m.filters[total].label.contains("total Elemental"_L1)) ++total;
+        QVERIFY(m.filters[total].enabled && m.filters[total].parts >= 2);
+        for (int i = 1; i <= m.filters[total].parts; ++i) {
+            const Filter &p = m.filters[total + i];
+            QVERIFY(p.part && !p.enabled && !p.open && p.label.contains("Resistance"_L1) && p.ids.first().startsWith("explicit."_L1));
+        }
+        m.unfold(total);
+        QVERIFY(m.filters[total + 1].open);
+        m.toggle(total + 1);                    // one resistance instead of the total
+        QVERIFY(m.filters[total + 1].enabled && !m.filters[total].enabled);
+        m.toggle(total);                        // and back
+        QVERIFY(!m.filters[total + 1].enabled && m.filters[total].enabled);
+        m.nudge(total + 2, 1);                  // changing a number selects it as well
+        QVERIFY(m.filters[total + 2].enabled && !m.filters[total].enabled);
+    }
+    void corruptions()
+    {
+        StatDb trade;
+        trade.loadTradeStats(read(u"trade-enchants.json"_s));
+        const Item belt = item(u"Mageblood"_s);
+        const auto kinds = corruptionsFor(belt, trade);
+        QCOMPARE(kinds.size(), 12);
+        QVERIFY(corruptionsFor(item(u"RareItem"_s), trade).isEmpty());
+        const auto focus = corruptionsFor(item(u"UniqueItem"_s), trade);
+        QVERIFY(focus.size() == 5 && focus.last().sockets >= 2);
+
+        // A market of 400 corrupted belts from 10 divine up. Only two corruptions are worth anything.
+        const auto indexOf = [&](const QString &t) { for (int i = 0; i < kinds.size(); ++i) if (kinds[i].text.contains(t)) return i; return -1; };
+        const int life = indexOf(u"maximum Life"_s), charge = indexOf(u"Endurance"_s), fire = indexOf(u"Maximum Fire"_s);
+        QVERIFY(life >= 0 && charge >= 0 && fire >= 0);
+        QVector<TradeApi::Seen> market;
+        for (int i = 0; i < 400; ++i) {
+            const int k = i % int(kinds.size());
+            if (k == fire) continue;             // nobody sells this one
+            market << TradeApi::Seen{u"id%1"_s.arg(i), (k == life ? 20 : k == charge ? 50 : 10) + i * 0.001, {kinds[k].ids[0]}};
+        }
+        std::sort(market.begin(), market.end(), [](const auto &a, const auto &b) { return a.div < b.div; });
+        CorruptionCheck c(buildSearch(belt, 10), kinds);
+        int searches = 0;
+        for (; !c.done(); ++searches) {
+            QVERIFY(searches < 10);
+            const QJsonObject q = c.query()["query"_L1].toObject();
+            QCOMPARE(q["name"_L1].toString(), u"Mageblood"_s);
+            const bool clean = q["filters"_L1]["misc_filters"_L1]["filters"_L1]["corrupted"_L1]["option"_L1].toString() == "false"_L1;
+            QCOMPARE(clean, searches == 0);
+            QCOMPARE(q["stats"_L1].toArray()[0]["filters"_L1].toArray().size(), 2); // at these rolls
+            if (clean) { c.take({{u"a"_s, 9, {}}, {u"b"_s, 10, {}}, {u"c"_s, 11, {}}}, 3); continue; }
+            QSet<QString> ids;
+            QVERIFY(q["stats"_L1].toArray()[1]["filters"_L1].toArray().size() <= 8); // with the two above; more is "too complex"
+            for (const auto v : q["stats"_L1].toArray()[1]["filters"_L1].toArray()) ids << v.toObject()["id"_L1].toString();
+            QVector<TradeApi::Seen> hits;
+            for (const auto &l : market) if (ids.contains(l.enchants[0])) hits << l;
+            c.take(hits.mid(0, c.pages() * 10), int(hits.size()));
+        }
+        QVERIFY2(searches <= c.steps(), qPrintable(QString::number(searches)));
+        QCOMPARE(c.clean(), 10.);
+        QCOMPARE(qRound(c.result(life).div), 20);
+        QCOMPARE(qRound(c.result(charge).div), 50);
+        QVERIFY(c.result(charge).seen >= CorruptionCheck::kEnough && !c.result(charge).over);
+        QVERIFY(c.result(fire).seen == 0);
+
+        // Looking at one corruption keeps the ticked modifiers.
+        SearchSpec s = buildSearch(belt, 10);
+        s.corrupted = true;
+        s.withCorruption = kinds[life].ids;
+        const auto groups = s.toJson()["query"_L1]["stats"_L1].toArray();
+        QVERIFY(!groups[0]["filters"_L1].toArray().isEmpty());
+        QCOMPARE(groups[1]["filters"_L1].toArray().size(), kinds[life].ids.size());
+    }
+    void jewels()
+    {
+        const Item jewel = item(u"RareJewelPlain"_s);
+        QVERIFY(jewel.unknownMods.isEmpty());
+        SearchSpec s = buildSearch(jewel, 10);
+        const Filter *crit = find(s, u"Critical Damage"_s);
+        QVERIFY(crit && crit->enabled && crit->tiers.isEmpty() && crit->goodness > 0); // one tier only: say nothing about it
+        auto groups = [](const SearchSpec &x) { return x.toJson()["query"_L1].toObject()["stats"_L1].toArray(); };
+        QCOMPARE(groups(s).size(), 2);          // any three of the four
+        QCOMPARE(groups(s)[1]["type"_L1].toString(), u"count"_s);
+        QCOMPARE(groups(s)[1]["value"_L1]["min"_L1].toInt(), 3);
+        QCOMPARE(groups(s)[1]["filters"_L1].toArray().size(), 4);
+
+        const auto pairs = jewelPairs(s);
+        QCOMPARE(pairs.size(), 6);
+        QSet<QString> keys;
+        for (const ModPair &p : pairs) {
+            keys << p.key;
+            const QJsonArray g = p.query["query"_L1].toObject()["stats"_L1].toArray();
+            QCOMPARE(g.size(), 1);
+            QCOMPARE(g[0]["filters"_L1].toArray().size(), 2);
+            for (const auto f : g[0]["filters"_L1].toArray()) QVERIFY(!f.toObject().contains("value"_L1)); // any roll
+        }
+        QCOMPARE(keys.size(), 6);
+        QCOMPARE(pairs[0].text, u"Projectile Damage + Evasion Rating"_s);
+
+        // The same modifiers in another order and with other rolls are the same pairs.
+        Item other = jewel;
+        std::reverse(other.mods.begin(), other.mods.end());
+        for (Mod &m : other.mods) m.value += 1;
+        for (const ModPair &p : jewelPairs(buildSearch(other, 10))) QVERIFY(keys.contains(p.key));
+
+        FilterModel m;
+        m.reset(s.filters);
+        m.only({pairs[0].first, pairs[0].second});
+        s.filters = m.filters;
+        QCOMPARE(groups(s).size(), 1);
+        QCOMPARE(groups(s)[0]["filters"_L1].toArray().size(), 2);
+
+        QVERIFY(jewelPairs(buildSearch(item(u"RareItem"_s), 10)).isEmpty());
+        QVERIFY(jewelPairs(buildSearch(item(u"HeartOfTheWell"_s), 10)).isEmpty());
+    }
+    void singleResistanceUnfolds()
+    {
+        const auto i = ItemParser(stats, catalog).parse(u"Item Class: Body Armours\nRarity: Rare\nHate Pelt\nSoldier Cuirass\n--------\nArmour: 500\n--------\nItem Level: 80\n--------\n+37% to Cold Resistance\n+80 to maximum Life\n"_s);
+        QVERIFY(i);
+        const SearchSpec s = buildSearch(*i, 10);
+        int totals = 0;
+        for (int n = 0; n < s.filters.size(); ++n) {
+            if (!s.filters[n].label.contains(" total "_L1)) continue;
+            ++totals;
+            QCOMPARE(s.filters[n].parts, 1);
+            QVERIFY(s.filters[n + 1].part && !s.filters[n + 1].enabled);
+        }
+        QCOMPARE(totals, 2);
+        const Filter *cold = find(s, u"to Cold Resistance"_s);
+        QVERIFY(cold && cold->ids.first().startsWith("explicit."_L1));
+    }
+    void tiersFromValues()
+    {
+        const ModInfo &info = ModInfo::instance();
+        const auto life = info.tierOf(u"Rings"_s, u"+15 to maximum Life"_s);
+        QVERIFY(life && life->tier > 3 && life->lo == 10 && life->hi == 19);
+        QVERIFY(!info.tierOf(u"Rings"_s, u"+999 to maximum Life"_s));
+        QVERIFY(!info.tierOf(u"No such class"_s, u"+15 to maximum Life"_s));
+        // A plain copy ends up with the tiers the detailed one states, or none where the value is ambiguous.
+        int same = 0;
+        for (const QString &name : QDir(QStringLiteral(TEST_DIR "/items")).entryList({u"*.txt"_s})) {
+            QString text = QString::fromUtf8(read(u"items/"_s + name)).remove(u'\r');
+            if (!text.contains("Rarity: Rare"_L1) || !text.contains("(Tier: "_L1)) continue;
+            const auto full = ItemParser(stats, catalog).parse(text);
+            text.remove(QRegularExpression(u"^\\{.*\\}\\n"_s, QRegularExpression::MultilineOption)).remove(QRegularExpression(u"(?<=\\d)\\([\\d.-]+\\)"_s));
+            const auto plain = ItemParser(stats, catalog).parse(text);
+            QVERIFY(full && plain);
+            for (const Mod &p : plain->mods)
+                for (const Mod &f : full->mods)
+                    if (p.tier && f.tier && p.text == f.text) { if (p.tier == f.tier) ++same; else qInfo("%s: %s is T%d, worked out T%d", qPrintable(name), qPrintable(f.text), f.tier, p.tier); }
+        }
+        qInfo("%d tiers agree", same);
+    }
+    void uniqueQueryHasName()
+    {
+        const auto q = buildSearch(item(u"UniqueItem"_s), 10).toJson()["query"_L1].toObject();
+        QCOMPARE(q["name"_L1].toString(), u"The Eternal Spark"_s);
+        QCOMPARE(q["type"_L1].toString(), u"Crystal Focus"_s);
+    }
+    void rejectsOtherText()
+    {
+        QVERIFY(!ItemParser(stats, catalog).parse(u"hunter2"_s));
+        QVERIFY(!ItemParser(stats, catalog).parse(u"Item Class: Rings"_s));
+        QVERIFY(ItemParser(stats, catalog).parse(u"Item Class: Rings\nRarity: Rare\nA\nPrismatic Ring\n--------\n{ Prefix Modifier\n{\n}"_s));
+    }
+    void ocrQuantities_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<int>("qty");
+        QTest::addColumn<QString>("rest");
+        QTest::addColumn<bool>("clear");
+        QTest::newRow("plain") << u"3x Divine Orb"_s << 3 << u"Divine Orb"_s << true;
+        QTest::newRow("ten") << u"10x Divine Orb |"_s << 10 << u"Divine Orb |"_s << true;
+        QTest::newRow("one as l") << u"lx Chaos Orb"_s << 1 << u"Chaos Orb"_s << true;
+        QTest::newRow("gem") << u"| Skill Level 20: Skyfall"_s << 1 << u"Skill: Skyfall"_s << true;
+        QTest::newRow("unreadable") << u"sx Divine Orb"_s << 1 << u"Divine Orb"_s << false;
+    }
+    void ocrQuantities()
+    {
+        QFETCH(QString, text);
+        int qty = 0;
+        QString rest;
+        const bool clear = RunePanelReader::parseLine(text, &qty, &rest);
+        QTEST(qty, "qty");
+        QTEST(rest, "rest");
+        QTEST(clear, "clear");
+    }
+    void gemLevels()
+    {
+        QCOMPARE(RunePanelReader::gemLevel(u"Skill Level 20: Grim Pillars"_s), 20);
+        QCOMPARE(RunePanelReader::gemLevel(u"Skill: Grim Pillars"_s), 0);
+        QCOMPARE(RunePanelReader::gemLevel(u"1x Thaumaturgic Flux (Level 19)"_s), 0);
+    }
+    void nameMatching()
+    {
+        NameMatcher m;
+        m.setNames({u"Uncut Skill Gem (Level 19)"_s, u"Uncut Skill Gem (Level 18)"_s, u"Chaos Orb"_s, u"Greater Chaos Orb"_s, u"Farrul's Rune of the Hunt"_s});
+        double s;
+        QCOMPARE(m.match(u"Farrul’s Rune ot the Hunt |"_s, &s), u"Farrul's Rune of the Hunt"_s);
+        QCOMPARE(m.match(u"Chaos Orb"_s, &s), u"Chaos Orb"_s);
+        QCOMPARE(m.match(u"Uncut Skill Gem (Level 18)"_s, &s), u"Uncut Skill Gem (Level 18)"_s);
+        QCOMPARE(m.match(u"Uncut Skill Gem (Level 1)"_s, &s), QString()); // never guess a level
+        QCOMPARE(m.match(u"Stash"_s, &s), QString());
+    }
+    void panels_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<int>("height");
+        QTest::addColumn<QStringList>("truth");
+        for (const QByteArray &l : read(u"panels/truth.tsv"_s).split('\n')) {
+            const auto p = QString::fromUtf8(l).split(u'\t');
+            if (p.size() == 3) QTest::newRow(qPrintable(p[0])) << p[0] << p[1].toInt() << p[2].split(u';');
+        }
+    }
+    void panels()
+    {
+        QFETCH(QString, file);
+        QFETCH(int, height);
+        QFETCH(QStringList, truth);
+        static RunePanelReader reader;
+        if (!reader.isReady()) QSKIP("Tesseract eng data is not installed");
+        NameMatcher m;
+        m.setNames(QString::fromUtf8(read(u"panels/names.txt"_s)).split(u'\n', Qt::SkipEmptyParts));
+        QStringList got;
+        for (const RewardRow &r : reader.read(QImage(QStringLiteral(TEST_DIR "/panels/") + file), height, m)) got << u"%1|%2"_s.arg(r.qty).arg(r.name);
+        for (const QString &t : truth) QVERIFY2(got.contains(t), qPrintable(t + u" not in "_s + got.join(u"; "_s)));
+    }
+    void noPanelNoRows()
+    {
+        QImage blank(1920, 1080, QImage::Format_RGB32);
+        blank.fill(QColor(170, 160, 145));
+        QVERIFY(RunePanelReader::findLines(blank, 1080).isEmpty());
+        for (int y = 0; y < 1080; ++y) for (int x = 0; x < 1920; ++x) blank.setPixel(x, y, qRgb((x * 7 + y * 13) % 255, (x * y) % 255, (x + y * 3) % 255));
+        QVERIFY(RunePanelReader::findLines(blank, 1080).isEmpty());
+    }
+    void displayCurrency()
+    {
+        QNetworkAccessManager nam;
+        PriceDb db(&nam);
+        QCOMPARE(db.format(0.5), u"0.5 div"_s); // no rates yet: stay with what we know
+        db.loadFile(R"({"core":{"primary":"divine","rates":{"exalted":400}},"items":[{"id":"chaos","name":"Chaos Orb"}],"lines":[{"id":"chaos","primaryValue":0.05}]})", u"Currency"_s);
+        QCOMPARE(db.format(2), u"2 div"_s);
+        QCOMPARE(db.format(0.5), u"200 ex"_s);
+        QCOMPARE(db.format(db.currencyInDiv(u"exalted"_s)), u"1 ex"_s);
+        db.setCurrency(u"ex"_s);
+        QCOMPARE(db.format(2), u"800 ex"_s);
+        db.setCurrency(u"chaos"_s);
+        QCOMPARE(db.format(2), u"40 chaos"_s);
+        db.setCurrency(u"div"_s);
+        QCOMPARE(db.format(0.5), u"0.5 div"_s);
+        QCOMPARE(db.format(0.00074), u"0.00074 div"_s);
+    }
+    static QVector<Day> daily(std::initializer_list<double> rates)
+    {
+        QVector<Day> d;
+        for (double r : rates) d << Day{QDate(2026, 1, 1).addDays(d.size()), r};
+        return d;
+    }
+    void priceHistory()
+    {
+        // Newest first, as poe.ninja sends it; a day without trades is missing.
+        const History h = PriceDb::parseHistory(R"({"pairs":[{"id":"chaos","history":[{"timestamp":"2026-12-30T00:00:00Z","rate":15},{"timestamp":"2026-12-28T00:00:00Z","rate":20},{"timestamp":"2026-12-27T00:00:00Z","rate":30}]},{"id":"exalted","history":[]}]})");
+        QCOMPARE(h.size(), 1);
+        const QVector<Day> d = h[u"chaos"_s];
+        QCOMPARE(d.size(), 3);
+        QCOMPARE(d.last().rate, 15.0);
+        QCOMPARE(ageOf(d), 3);
+        QCOMPARE(*changeOver(d, 3), -0.5);
+        QCOMPARE(*changeOver(d, 1), -0.25); // falls back to the last day before
+        QVERIFY(!changeOver(d, 4));
+        QVERIFY(PriceDb::parseHistory("<html>").isEmpty());
+    }
+    void convertHints()
+    {
+        QVERIFY(buyChaosHint(daily({20, 20, 20, 20, 20, 20, 20, 24})));
+        QVERIFY(!buyChaosHint(daily({20, 20, 20, 20, 20, 20, 20, 22})));  // a normal day
+        QVERIFY(!buyChaosHint(daily({30, 30, 30, 30, 30, 30, 30, 20})));  // chaos jumped: no pattern in past leagues
+        QVERIFY(!buyChaosHint(daily({20, 20, 20, 24})));                  // first week
+        QVERIFY(!sellExaltedHint(daily({50, 60, 70})));
+        QVERIFY(sellExaltedHint(daily({50, 60, 70, 80})));
+        QVector<Day> old = daily({50});
+        old << Day{old.first().date.addDays(25), 300};
+        QVERIFY(!sellExaltedHint(old));
+        QVERIFY(!buyChaosHint({}) && !sellExaltedHint({}));
+    }
+    void ticks()
+    {
+        QCOMPARE(axisTicks(14, 32), (QVector<double>{20, 30}));
+        QCOMPARE(axisTicks(0, 400).size(), 3);
+        QVERIFY(axisTicks(5, 5).isEmpty());
+    }
+    void settingsSurviveRestart()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QFile::remove(Config::path());
+        {
+            App app;
+            app.config.load();
+            QCOMPARE(app.config.currency, u"auto"_s);
+            app.selectCurrency(u"chaos"_s);
+            app.selectCurrency(u"nonsense"_s);
+            app.selectListing(u"any"_s);
+            app.setSearchRange(20);
+            QVERIFY(app.alerts());
+            app.setAlerts(false);
+            QVERIFY(app.setHotkey(u"price"_s, Qt::Key_G, Qt::ControlModifier | Qt::ShiftModifier));
+            QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_G, Qt::NoModifier));        // would swallow normal typing
+            QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_F, Qt::NoModifier));
+            QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_E, Qt::ControlModifier));   // expedition's key
+            QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_C, Qt::ControlModifier));   // the game's copy key
+            QVERIFY(app.setHotkey(u"expedition"_s, Qt::Key_F6, Qt::NoModifier));
+        }
+        Config c;
+        c.load();
+        QCOMPARE(c.currency, u"chaos"_s);
+        QCOMPARE(c.listing, u"any"_s);
+        QCOMPARE(c.range, 20.0);
+        QVERIFY(!c.alerts);
+        QCOMPARE(c.priceKey, u"Ctrl+Shift+G"_s);
+        QCOMPARE(c.expeditionKey, u"F6"_s);
+        QFile::remove(Config::path());
+        QStandardPaths::setTestModeEnabled(false);
+    }
+    void unzipping()
+    {
+        // A zip made by Python: "a/b.txt" deflated and "c.txt" stored.
+        const QByteArray zip = QByteArray::fromBase64("UEsDBBQAAAAIADqZnl0v+vhICwAAAHgAAAAHAAAAYS9iLnR4dMtIzcnJV8igOwkAUEsDBBQAAAAAADqZnl0L+UNWBgAAAAYAAAAFAAAAYy50eHRzdG9yZWRQSwECFAMUAAAACAA6mZ5dL/r4SAsAAAB4AAAABwAAAAAAAAAAAAAAgAEAAAAAYS9iLnR4dFBLAQIUAxQAAAAAADqZnl0L+UNWBgAAAAYAAAAFAAAAAAAAAAAAAACAATAAAABjLnR4dFBLBQYAAAAAAgACAGgAAABZAAAAAAA=");
+        const auto files = GameFont::unzip(zip);
+        QCOMPARE(files.size(), 2);
+        QCOMPARE(files.value(u"b.txt"_s), QByteArray("hello ").repeated(20));
+        QCOMPARE(files.value(u"c.txt"_s), QByteArray("stored"));
+        QByteArray broken = zip;
+        broken[45] = char(broken[45] ^ 0x55);
+        QVERIFY(GameFont::unzip(broken).isEmpty());
+        QVERIFY(GameFont::unzip(zip.left(zip.size() / 2)).isEmpty());
+        QVERIFY(GameFont::unzip("nonsense").isEmpty());
+    }
+    void liveSearch()
+    {
+        if (!qEnvironmentVariableIsSet("LIVE_API")) QSKIP("set LIVE_API=1 to query the real trade site");
+        QNetworkAccessManager nam;
+        PriceDb prices(&nam);
+        TradeData data(&nam);
+        QSignalSpy ready(&data, &TradeData::changed);
+        data.load();
+        QVERIFY(!ready.isEmpty() || ready.wait(20000));
+        prices.setLeague(data.leagues.first());
+        QSignalSpy updated(&prices, &PriceDb::updated);
+        QVERIFY(prices.size() || updated.wait(30000));
+        TradeApi api(&nam, &prices);
+        api.setLeague(data.leagues.first());
+        QSignalSpy ok(&api, &TradeApi::results), bad(&api, &TradeApi::failed);
+        QElapsedTimer t;
+        t.start();
+        api.search(buildSearch(item(u"RareWithImplicit"_s), 10).toJson());
+        QVERIFY(ok.wait(15000));
+        QVERIFY(bad.isEmpty());
+        qInfo("first listings after %lld ms, %d total, %s", t.elapsed(), ok[0][1].toInt(), QJsonDocument::fromVariant(ok[0][0]).toJson(QJsonDocument::Compact).left(600).constData());
+        QVERIFY(ok[0][1].toInt() > 0);
+    }
+};
+
+QTEST_MAIN(Tests)
+#include "tests.moc"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PoE2 Gig Trade
+Comment=Fast Path of Exile 2 price checks
+Exec=@CMAKE_INSTALL_FULL_BINDIR@/poe2-gig-trade
+Icon=poe2-gig-trade
+Categories=Game;Utility;
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2

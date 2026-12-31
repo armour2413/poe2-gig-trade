@@ -1,0 +1,1030 @@
+#include "app.h"
+#include "capture.h"
+#include <QClipboard>
+#include <QDateTime>
+#include <QDebug>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QJsonDocument>
+#include <QMimeData>
+#include <QPointer>
+#include <QQuickWindow>
+#include <QSaveFile>
+#include <QScreen>
+#include <QStandardPaths>
+#include <QUrl>
+#include <algorithm>
+#include <cmath>
+#include <thread>
+
+using namespace Qt::StringLiterals;
+
+static const QStringList kCurrencies{u"auto"_s, u"ex"_s, u"chaos"_s, u"div"_s};
+static const QStringList kListings{u"securable"_s, u"available"_s, u"any"_s, u"online"_s};
+
+// ================================================================ Config
+
+QString Config::path() { return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + u"/poe2-gig-trade/config.json"_s; }
+
+void Config::load()
+{
+    QFile f(path());
+    if (!f.open(QIODevice::ReadOnly)) { save(); return; }
+    QJsonParseError err;
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll(), &err).object();
+    if (err.error) { qWarning("%s is not valid JSON (%s); using defaults", qPrintable(path()), qPrintable(err.errorString())); return; }
+    league = o["league"].toString(league);
+    priceKey = o["priceKey"].toString(priceKey);
+    expeditionKey = o["expeditionKey"].toString(expeditionKey);
+    settingsKey = o["settingsKey"].toString(settingsKey);
+    if (const QString l = o["listing"].toString(); kListings.contains(l)) listing = l;
+    if (const QString c = o["currency"].toString(); kCurrencies.contains(c)) currency = c;
+    windowTitle = o["windowTitle"].toString(windowTitle);
+    alerts = o["convertAlerts"].toBool(alerts);
+    range = std::clamp(o["searchRangePercent"].toDouble(range), 0.0, 50.0);
+}
+
+void Config::save() const
+{
+    QDir().mkpath(QFileInfo(path()).path());
+    QSaveFile f(path());
+    if (!f.open(QIODevice::WriteOnly)) { qWarning("cannot write %s", qPrintable(path())); return; }
+    f.write(QJsonDocument(QJsonObject{{"league"_L1, league}, {"priceKey"_L1, priceKey}, {"expeditionKey"_L1, expeditionKey}, {"settingsKey"_L1, settingsKey}, {"listing"_L1, listing}, {"currency"_L1, currency},
+                                      {"windowTitle"_L1, windowTitle}, {"searchRangePercent"_L1, range}, {"convertAlerts"_L1, alerts}}).toJson());
+    f.commit();
+}
+
+// ================================================================ FilterModel
+
+static QString plain(double v, bool decimal)
+{
+    QString s = QString::number(v, 'f', decimal ? 2 : 0);
+    if (s.contains(u'.')) { while (s.endsWith(u'0')) s.chop(1); if (s.endsWith(u'.')) s.chop(1); }
+    return s;
+}
+
+QVariant FilterModel::data(const QModelIndex &i, int role) const
+{
+    if (!i.isValid() || i.row() >= filters.size()) return {};
+    const Filter &f = filters[i.row()];
+    switch (role) {
+    case LabelRole: return f.kind == Filter::Property && f.hasValue ? f.label + u"  "_s + plain(f.value, f.decimal) : f.label;
+    case TagRole: return f.tag;
+    case EnabledRole: return f.enabled;
+    case HasValueRole: return f.hasValue;
+    case BoundRole: return plain(f.bound, f.decimal);
+    case IsMinRole: return f.isMin;
+    case GoodnessRole: return f.goodness;
+    case TiersRole: return QVariant::fromValue(QList<int>(f.tiers));
+    case PartsRole: return f.parts;
+    case PartRole: return f.part;
+    case OpenRole: return f.open;
+    case KindRole: return int(f.kind);
+    case ChipRole: return f.kind == Filter::Toggle || f.group == "type_filters"_L1 || f.key == "rune_sockets"_L1 || f.key == "match"_L1;
+    }
+    return {};
+}
+
+QHash<int, QByteArray> FilterModel::roleNames() const
+{
+    return {{LabelRole, "label"}, {TagRole, "tag"}, {EnabledRole, "on"}, {HasValueRole, "hasValue"}, {BoundRole, "bound"}, {IsMinRole, "isMin"}, {GoodnessRole, "goodness"}, {TiersRole, "tiers"}, {PartsRole, "parts"}, {PartRole, "part"}, {OpenRole, "open"}, {KindRole, "kind"}, {ChipRole, "chip"}};
+}
+
+// A total and the modifiers it consists of are alternatives: choosing one side drops the other.
+void FilterModel::enable(int row, bool on)
+{
+    filters[row].enabled = on;
+    int total = row;
+    while (total > 0 && filters[total].part) --total;
+    const int last = total + filters[total].parts;
+    if (on) {
+        if (row != total) filters[total].enabled = false;
+        else for (int i = total + 1; i <= last; ++i) filters[i].enabled = false;
+    }
+    emit dataChanged(index(total), index(last));
+}
+
+void FilterModel::only(const QVector<int> &rows)
+{
+    for (int i = 0; i < filters.size(); ++i) {
+        if (filters[i].kind == Filter::StatFilter) filters[i].enabled = rows.contains(i);
+        if (filters[i].key == "match"_L1) filters[i].enabled = false;
+    }
+    emit dataChanged(index(0), index(int(filters.size()) - 1));
+}
+
+void FilterModel::unfold(int row)
+{
+    if (row < 0 || row >= filters.size() || !filters[row].parts) return;
+    const bool open = !filters[row].open;
+    for (int i = row; i <= row + filters[row].parts; ++i) filters[i].open = open;
+    emit dataChanged(index(row), index(row + filters[row].parts));
+}
+
+void FilterModel::toggle(int row)
+{
+    if (row < 0 || row >= filters.size()) return;
+    enable(row, !filters[row].enabled);
+    emit edited();
+}
+
+void FilterModel::setBound(int row, const QString &text)
+{
+    if (row < 0 || row >= filters.size()) return;
+    bool ok = false;
+    const double v = QString(text).replace(u',', u'.').toDouble(&ok);
+    Filter &f = filters[row];
+    if (!ok || v == f.bound) { emit dataChanged(index(row), index(row)); return; }
+    f.bound = v;
+    if (f.boundMax > 0) f.boundMax = v;
+    enable(row, true);
+    emit edited();
+}
+
+void FilterModel::nudge(int row, int steps)
+{
+    if (row < 0 || row >= filters.size() || !filters[row].hasValue) return;
+    const Filter &f = filters[row];
+    const double size = std::abs(f.value);
+    const double step = f.decimal && size < 10 ? 0.05 : size >= 400 ? 25 : size >= 100 ? 5 : 1;
+    setBound(row, QString::number(std::max(f.value >= 0 ? 0.0 : -1e9, f.bound + steps * step), 'f', f.decimal ? 2 : 0));
+}
+
+// ================================================================ App
+
+// No fresh start, so nothing learned from past leagues applies.
+static bool isPermanent(const QString &league) { return league == "Standard"_L1 || league == "Hardcore"_L1; }
+
+App::App(QObject *parent) : QObject(parent), m_data(&m_nam), m_prices(&m_nam), m_api(&m_nam, &m_prices)
+{
+    m_copyTimeout.setSingleShot(true);
+    m_copyPoll.setInterval(15);
+    connect(&m_copyPoll, &QTimer::timeout, this, &App::onClipboard);
+    m_debounce.setSingleShot(true);
+    m_rescan.setSingleShot(true);
+    connect(&m_data, &TradeData::changed, this, &App::applyData);
+    connect(&m_data, &TradeData::failed, this, [this](const QString &e) { if (m_catalog.bases.isEmpty()) emit notify(u"Could not load trade data: "_s + e); });
+    connect(&m_filters, &FilterModel::edited, this, [this] { m_debounce.start(600); });
+    connect(&m_debounce, &QTimer::timeout, this, &App::search);
+    connect(&m_rescan, &QTimer::timeout, this, [this] { scanRewards(Scan::Refresh); });
+    // The game can close the panel without a click (walking away), so keep looking while labels are up.
+    m_watch.setInterval(250);
+    connect(&m_watch, &QTimer::timeout, this, [this] { scanRewards(Scan::Watch); });
+    connect(&m_copyTimeout, &QTimer::timeout, this, [this] {
+        m_waitingCopy = false;
+        m_copyPoll.stop();
+        qInfo("no item text arrived; nothing under the cursor?");
+    });
+    connect(&m_api, &TradeApi::started, this, [this] { m_listings.clear(); m_summary.clear(); setStatus(u"Searching…"_s, true); });
+    connect(&m_api, &TradeApi::waiting, this, [this](int s) { setStatus(u"Trade site rate limit, continuing in %1s"_s.arg(s), true); });
+    connect(&m_api, &TradeApi::failed, this, [this](const QString &e) { setStatus(e, false); });
+    connect(&m_api, &TradeApi::results, this, [this](const QVariantList &l, int total, bool complete) {
+        if (m_listings.isEmpty()) qInfo("listings after %lld ms (%d total)", m_clock.isValid() ? m_clock.elapsed() : -1LL, total);
+        m_listings = l;
+        updateListings();
+        setStatus(total ? u"%1 listed"_s.arg(total >= 10000 ? u"10000+"_s : QString::number(total)) : u"No matches. Untick or lower a filter."_s, !complete);
+    });
+    connect(&m_api, &TradeApi::lookWaiting, this, [this](int s) { if (s != m_checkWait) { m_checkWait = s; updateCorruptions(); } });
+    connect(&m_api, &TradeApi::quoteFailed, this, [this](const QString &why) { if (m_pairsWanted) { m_pairError = why; updatePairs(); } });
+    connect(&m_api, &TradeApi::quoted, this, [this] {
+        if (m_corruptions.isEmpty()) updatePairs();
+        if (!m_rewardsVisible) return;
+        m_rewards = priceRewards(m_rewardRows);
+        placeRewards();
+    });
+    connect(&m_prices, &PriceDb::updated, this, [this] {
+        if (m_priceVisible && m_spec.searchable && m_itemInfo.value(u"searchable"_s).toBool() && m_spec.item.rarity != "Unique"_L1 && priceOf(m_spec.item)) showItem(m_itemText, false);
+        else { updateItemPrice(); updateListings(); }
+    });
+    connect(&m_prices, &PriceDb::updated, this, [this] { if (m_rewardsVisible) m_rescan.start(0); });
+    // The divine's history also carries the convert hints, so it is kept fresh while the game runs.
+    connect(&m_prices, &PriceDb::updated, this, [this] { m_prices.loadHistory(u"Divine Orb"_s); });
+    connect(&m_prices, &PriceDb::historyChanged, this, [this](const QString &name) {
+        if (name == "Divine Orb"_L1) checkAlerts();
+        if (m_priceVisible && (name == m_spec.item.base || name == "Divine Orb"_L1)) updateItemPrice();
+    });
+    m_welcome.setSingleShot(true);
+    m_welcome.setInterval(7000);
+    connect(&m_welcome, &QTimer::timeout, this, [this] { m_welcomed = true; emit welcomeChanged(); });
+    m_market.setInterval(30 * 60 * 1000);
+    connect(&m_market, &QTimer::timeout, this, [this] { if (m_game && m_game->gameFound()) m_prices.loadHistory(u"Divine Orb"_s); });
+    m_market.start();
+}
+
+App::~App() = default;
+
+void App::loadDatabases()
+{
+    QFile f(u":/data/stats.ndjson"_s);
+    if (f.open(QIODevice::ReadOnly)) m_stats.loadBundled(f.readAll());
+    m_data.load();
+}
+
+void App::applyData()
+{
+    m_prices.setCurrency(config.currency);
+    m_stats.loadTradeStats(m_data.stats);
+    m_catalog.load(m_data.items, m_data.statics);
+    m_names.setNames(m_catalog.names + QStringList{u"Verisium Pile"_s, u"Uncut Skill Gem"_s, u"Uncut Support Gem"_s, u"Uncut Spirit Gem"_s}); // rewards, but not items
+    const QString wanted = m_data.leagues.contains(config.league) ? config.league : m_data.leagues.value(0);
+    if (wanted != m_league) setLeague(wanted);
+    emit leaguesChanged();
+}
+
+void App::setLeague(const QString &league)
+{
+    m_api.cancelLook();
+    m_league = league;
+    m_api.setLeague(league);
+    m_prices.setLeague(league);
+    emit changed();
+}
+
+bool App::start(QString *error)
+{
+    m_game = std::make_unique<GameLink>(config.windowTitle);
+    if (!m_game->isValid()) { *error = u"No X11 display. The game runs through XWayland, so DISPLAY must be set."_s; return false; }
+    if (const QString problem = bindHotkeys(); !problem.isEmpty()) emit notify(problem);
+    connect(m_game.get(), &GameLink::hotkey, this, &App::onHotkey);
+    connect(m_game.get(), &GameLink::escapePressed, this, [this] { closeAll(); });
+    connect(m_game.get(), &GameLink::clicked, this, [this](QPoint p) {
+        if (m_settingsVisible) {
+            if (!QRect(m_settingsArea.topLeft(), QSize(m_settingsArea.width(), m_settingsHeight)).contains(p)) { closeSettings(); closePanel(); }
+            return;
+        }
+        if (m_priceVisible && !QRect(m_panel.topLeft(), QSize(m_panel.width(), m_panelHeight)).contains(p)) closePanel();
+        if (m_rewardsVisible) m_rescan.start(250); // the panel closed, changed tab, or nothing happened
+    });
+    connect(m_game.get(), &GameLink::gameDeactivated, this, [this] {
+        // Switching away right after it appeared doesn't count as having read it.
+        if (m_welcome.isActive()) endWelcome(m_welcome.remainingTime() < 4000);
+        if (m_keyboard) return; // that was us, taking the keyboard for a text field
+        closeAll();
+    });
+    connect(m_game.get(), &GameLink::gameActivated, this, &App::welcome);
+    connect(m_game.get(), &GameLink::scrolled, this, [this](QPoint) { if (m_rewardsVisible) m_rescan.start(150); });
+    connect(m_game.get(), &GameLink::gameChanged, this, [this] {
+        qInfo("game window %s", m_game->gameFound() ? "found" : "gone");
+        if (!m_game->gameFound()) { endWelcome(false); closeAll(); return; }
+        m_prices.refreshIfStale();
+        welcome();
+        if (const QStringList taken = m_game->takenHotkeys(); !taken.isEmpty())
+            emit notify(u"%1 is already taken by another program (Exiled Exchange 2?). Close it or change the key in the settings."_s.arg(taken.join(u", "_s)));
+    });
+    connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &App::onClipboard);
+    m_game->requestInputPermission();
+    // Loading the OCR model takes a moment; do it now, not on the first key press.
+    std::thread([this] {
+        auto reader = std::make_shared<std::unique_ptr<RunePanelReader>>(std::make_unique<RunePanelReader>());
+        QMetaObject::invokeMethod(this, [this, reader] {
+            m_reader = std::move(*reader);
+            if (!m_reader->isReady()) emit notify(u"Tesseract's English data (eng.traineddata) is missing; expedition prices are unavailable."_s);
+        });
+    }).detach();
+    return true;
+}
+
+void App::welcome()
+{
+    if (m_welcomed || m_welcome.isActive()) return;
+    // The game's window still moves and resizes right after it opens, so give it a moment.
+    QTimer::singleShot(1000, this, [this] {
+        if (m_welcomed || m_welcome.isActive() || !m_game->gameActive()) return;
+        m_gameArea = m_game->geometry();
+        placeScale(m_gameArea);
+        m_welcome.start();
+        emit changed();
+        emit welcomeChanged();
+    });
+}
+
+void App::endWelcome(bool seen)
+{
+    m_welcomed |= seen;
+    if (!m_welcome.isActive()) return;
+    m_welcome.stop();
+    emit welcomeChanged();
+}
+
+void App::updateWatch() { if (m_game) m_game->watchDismiss(m_priceVisible || m_settingsVisible || m_rewardsVisible); }
+
+void App::setStatus(const QString &s, bool busy)
+{
+    m_status = s;
+    m_busy = busy;
+    emit resultsChanged();
+}
+
+void App::onHotkey(const QString &name)
+{
+    m_clock.start();
+    endWelcome(true); // they know the keys
+    m_prices.refreshIfStale();
+    if (name == "settings"_L1) {
+        if (m_settingsVisible) closeSettings(); else openSettings();
+        return;
+    }
+    m_rebuild = m_research = false; // a new check uses the new settings anyway
+    closeSettings();
+    if (name == "expedition"_L1) {
+        if (m_rewardsVisible) hideRewards(); else scanRewards(Scan::Hotkey);
+        return;
+    }
+    hideRewards();
+    m_api.warmUp();
+    // Own the clipboard with a marker first: Proton does not always announce a copy when the game
+    // already owned it, and repeated checks of the same item would go unnoticed.
+    auto *mime = new QMimeData;
+    mime->setText(u"-"_s);
+    mime->setData(u"x-kde-passwordManagerHint"_s, "secret"); // keep the marker out of Klipper's history
+    m_waitingCopy = false;
+    QGuiApplication::clipboard()->setMimeData(mime);
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 5);
+    m_waitingCopy = true;
+    m_copyTimeout.start(900);
+    // Qt doesn't always report the game's copy, although the text is there: look for ourselves too.
+    // Only with the marker in place, or we could take the previous item for the new one.
+    if (QGuiApplication::clipboard()->text() == "-"_L1) m_copyPoll.start();
+    m_game->copyItem();
+}
+
+void App::onClipboard()
+{
+    if (!m_waitingCopy) return; // never look at anything the user copies on their own
+    const QString text = QGuiApplication::clipboard()->text();
+    if (!ItemParser::looksLikeItem(text)) return;
+    m_waitingCopy = false;
+    m_copyTimeout.stop();
+    m_copyPoll.stop();
+    qInfo("item text after %lld ms", m_clock.elapsed());
+    showItem(text);
+}
+
+void App::showItem(const QString &text, bool place)
+{
+    const auto item = ItemParser(m_stats, m_catalog).parse(QString(text).remove(u'\r'));
+    if (!item) return;
+    m_itemText = text;
+    m_spec = buildSearch(*item, config.range);
+    m_spec.listing = config.listing;
+
+    const QString title = item->name.isEmpty() ? item->base : item->name;
+    const Price *p = priceOf(*item);
+    const bool priceList = p && item->rarity != "Unique"_L1;
+    m_itemInfo = {{u"title"_s, title}, {u"subtitle"_s, title == item->base ? item->itemClass : item->base}, {u"rarity"_s, item->rarity},
+                  {u"unknown"_s, item->unknownMods.join(u'\n')}, {u"searchable"_s, !priceList},
+                  {u"stack"_s, item->stack}};
+    if (place) m_historyUnit.clear();
+    if (priceList) { m_prices.loadHistory(item->base); m_prices.loadHistory(u"Divine Orb"_s); }
+    updateItemPrice();
+    m_filters.reset(priceList ? QVector<Filter>() : m_spec.filters);
+    m_modPairs = priceList ? QVector<ModPair>() : jewelPairs(m_spec);
+    m_pairError.clear();
+    m_api.requestQuotes(u"pair"_s, {}, 0); // those of the previous jewel
+    // Known from an earlier jewel: no need to ask for them.
+    m_pairsWanted = !m_modPairs.isEmpty() && std::all_of(m_modPairs.begin(), m_modPairs.end(), [this](const ModPair &p) { return m_api.quote(p.key).known; });
+    m_api.cancelLook();
+    m_corruptions = priceList ? QVector<Corruption>() : corruptionsFor(*item, m_stats);
+    m_shownCorruption = -1;
+    m_checkKey.clear();
+    loadCheck();
+    updateSurvey();
+
+    if (place) {
+        // Sit beside the inventory or stash panel, so the item and its tooltip stay visible.
+        const QRect g = m_game && m_game->gameFound() ? m_game->geometry() : QRect(0, 0, 1920, 1080);
+        placeScale(g);
+        const int width = int(440 * m_scale), side = int(g.height() * 986 / 1600.0), gap = int(8 * m_scale);
+        const QPoint c = m_game ? m_game->cursor() : g.center();
+        int x = c.x() > g.center().x() ? g.right() - side - width - gap : g.left() + side + gap;
+        x = std::clamp(x, g.left() + gap, std::max(g.left() + gap, g.right() - width - gap));
+        m_panel = QRect(x, g.top() + int(g.height() * 0.06), width, int(g.height() * 0.86));
+    }
+
+    m_api.cancel();
+    m_debounce.stop();
+    m_listings.clear();
+    m_summary.clear();
+    m_status.clear();
+    m_busy = false;
+    m_priceVisible = true;
+    emit resultsChanged();
+    emit changed();
+    updateWatch();
+    if (!priceList) search();
+}
+
+void App::search()
+{
+    if (!m_priceVisible || !m_spec.searchable || m_league.isEmpty()) return;
+    m_spec.filters = m_filters.filters;
+    m_spec.listing = config.listing;
+    if (m_shownCorruption < 0) loadCheck();       // other rolls, other prices
+    SearchSpec query = m_spec;
+    if (m_shownCorruption >= 0) {
+        query.corrupted = true;
+        query.withCorruption = m_corruptions[m_shownCorruption].ids;
+        query.minSockets = m_corruptions[m_shownCorruption].sockets;
+    }
+    m_api.search(query.toJson());
+    // With modifiers left open, the cheapest listings are those that lack the good one: a lower limit, not the price.
+    int ticked = 0, match = 0;
+    for (const Filter &f : m_spec.filters) {
+        ticked += f.kind == Filter::StatFilter && f.enabled;
+        if (f.key == "match"_L1 && f.enabled) match = int(f.bound);
+    }
+    m_itemInfo[u"floor"_s] = match > 0 && match < ticked;
+    emit changed();
+}
+
+void App::findPairs()
+{
+    if (m_modPairs.isEmpty()) return;
+    m_pairsWanted = true;
+    m_pairError.clear();
+    QVector<TradeApi::Wanted> wanted;
+    for (const ModPair &p : m_modPairs) wanted << TradeApi::Wanted{p.key, p.query};
+    m_api.requestQuotes(u"pair"_s, wanted, 0.8);
+    updatePairs();
+}
+
+void App::updatePairs()
+{
+    static constexpr int kFew = 5; // a price asked by fewer sellers than this means little
+    const double cheap = m_prices.exaltedPerDiv() > 0 ? 5 / m_prices.exaltedPerDiv() : 0; // what nearly any jewel is listed for
+    struct Row { int index; TradeApi::Quote quote; };
+    QVector<Row> rows;
+    int open = 0;
+    if (m_pairsWanted)
+        for (int i = 0; i < m_modPairs.size(); ++i) { rows << Row{i, m_api.quote(m_modPairs[i].key)}; open += !rows.last().quote.known; }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.quote.div > b.quote.div; });
+    QVariantList list;
+    bool best = open > 0, found = false; // not before all of them are in
+    for (const Row &r : rows) {
+        const bool few = r.quote.known && r.quote.total < kFew, first = !best && r.quote.div >= cheap && r.quote.div > 0 && !few;
+        best = best || first;
+        found = found || first;
+        list << QVariantMap{{u"index"_s, r.index}, {u"text"_s, m_modPairs[r.index].text}, {u"known"_s, r.quote.known}, {u"few"_s, few}, {u"best"_s, first}, {u"note"_s, !r.quote.known ? QString() : !r.quote.total ? u"none listed"_s : few ? u"only %1"_s.arg(r.quote.total) : r.quote.total >= 10000 ? u"10000+"_s : u"%1 listed"_s.arg(r.quote.total)},
+                            {u"price"_s, r.quote.div > 0 ? u"~ "_s + m_prices.format(r.quote.div) : QString()}};
+    }
+    const QString verdict = rows.isEmpty() || open ? QString() : found ? u"Lowest prices at any roll. Good rolls can be worth more."_s : u"No pair stands out. Three mods together could still be wanted."_s;
+    m_survey = {{u"verdict"_s, verdict}, {u"offer"_s, !m_modPairs.isEmpty() && rows.isEmpty()}, {u"rows"_s, list}, {u"button"_s, u"Find best pair"_s},
+                {u"hint"_s, u"what each two of its mods sell for, %1 searches"_s.arg(m_modPairs.size())},
+                {u"progress"_s, open ? u"Comparing pairs, %1 to go…"_s.arg(open) : QString()}, {u"error"_s, open ? m_pairError : QString()}};
+    emit surveyChanged();
+}
+
+void App::loadCheck()
+{
+    const QString key = m_corruptions.isEmpty() ? u"-"_s : m_league + QString::fromUtf8(QJsonDocument(m_spec.toJson()).toJson(QJsonDocument::Compact)) + QString::number(m_corruptions.last().sockets);
+    if (key == m_checkKey) return;
+    m_checkKey = key;
+    m_api.cancelLook();
+    m_checkError.clear();
+    const auto known = m_checked.constFind(key);
+    m_checkStarted = known != m_checked.constEnd() && QDateTime::currentMSecsSinceEpoch() - known->at < 2 * 3600 * 1000LL;
+    m_check = m_checkStarted ? known->check : CorruptionCheck();
+    updateSurvey();
+}
+
+void App::runSurvey()
+{
+    if (m_corruptions.isEmpty()) { findPairs(); return; }
+    if (m_league.isEmpty()) return;
+    if (!m_checkStarted) m_check = CorruptionCheck(m_spec, m_corruptions);
+    m_checkStarted = true;
+    m_checkError.clear();                         // after an error, go on where it stopped
+    stepCorruptions();
+}
+
+void App::stepCorruptions()
+{
+    updateCorruptions();
+    if (m_check.done()) { m_checked.insert(m_checkKey, {m_check, QDateTime::currentMSecsSinceEpoch()}); return; }
+    m_api.look(m_check.query(), m_check.pages(), 0.8, [this](const QVector<TradeApi::Seen> &listings, int total, const QString &error) {
+        if (error.contains("too complex"_L1) && m_check.smaller()) { stepCorruptions(); return; }
+        if (!error.isEmpty()) { m_checkError = error; updateCorruptions(); return; }
+        m_check.take(listings, total);
+        stepCorruptions();
+    });
+}
+
+void App::updateCorruptions()
+{
+    static constexpr int kRows = 6;
+    const double ex = m_prices.exaltedPerDiv() > 0 ? 1 / m_prices.exaltedPerDiv() : 0, clean = m_checkStarted ? m_check.clean() : 0;
+    const bool done = m_checkStarted && m_check.done();
+    struct Row { int index; CorruptionCheck::Result r; bool mine; };
+    QVector<Row> rows;
+    QStringList none, unclear;
+    for (int i = 0; m_checkStarted && i < m_corruptions.size(); ++i) {
+        const Corruption &c = m_corruptions[i];
+        bool mine = m_spec.item.corrupted && c.sockets && m_spec.item.sockets >= c.sockets;
+        for (const Mod &m : m_spec.item.mods) for (const QString &id : c.ids) mine |= m.stat.ids.value(u"enchant"_s).contains(id) && m.type == "enchant"_L1;
+        const auto r = m_check.result(i);
+        const bool more = r.div >= clean * 1.15 && r.div - clean >= ex;
+        if (r.div > 0 && (more || (mine && r.seen))) rows << Row{i, r, mine};
+        else if (done && r.over) unclear << c.text;
+        else if (done && !r.seen) none << c.text;
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.r.div > b.r.div; });
+    const qsizetype found = rows.size();
+    for (qsizetype i = rows.size() - 1; i >= 0 && rows.size() > kRows; --i) if (!rows[i].mine) rows.removeAt(i);
+
+    QVariantList list;
+    bool best = !done || clean <= 0, any = false;
+    for (const Row &r : rows) {
+        const bool few = r.r.seen < CorruptionCheck::kEnough, more = r.r.div >= clean * 1.15 && r.r.div - clean >= ex;
+        const bool first = !best && !few && r.r.div >= clean * 1.25 && r.r.div - clean >= 5 * ex;
+        best |= first;
+        any |= more;
+        const double times = clean > 0 ? r.r.div / clean : 0;
+        const QString gain = clean <= 0 ? QString() : times >= 10 ? u"x%1"_s.arg(qRound(times)) : !more ? u"no gain"_s : u"+%1%"_s.arg(qRound((times - 1) * 100));
+        list << QVariantMap{{u"index"_s, r.index}, {u"text"_s, m_corruptions[r.index].text + (r.mine ? u" (yours)"_s : QString())}, {u"known"_s, true},
+                            {u"few"_s, few}, {u"best"_s, first}, {u"shown"_s, r.index == m_shownCorruption},
+                            {u"price"_s, (r.r.over ? u"over "_s : u"from "_s) + m_prices.format(r.r.div)},
+                            {u"note"_s, r.r.over ? u"rare"_s : few ? u"only %1"_s.arg(r.r.seen) : gain}};
+    }
+    auto names = [](const QStringList &l) { return l.mid(0, 3).join(u", "_s) + (l.size() > 3 ? u" and %1 more"_s.arg(l.size() - 3) : QString()); };
+    QStringList verdict;
+    if (done) {
+        if (clean <= 0) verdict << u"Nobody sells a clean one to compare with."_s;
+        else if (any) verdict << u"With the mods ticked above. A clean one goes for ~ %1."_s.arg(m_prices.format(clean));
+        else verdict << u"No corruption sells for clearly more than a clean one (~ %1)."_s.arg(m_prices.format(clean));
+        if (found > rows.size()) verdict << u"%1 more add less."_s.arg(found - rows.size());
+        if (!none.isEmpty()) verdict << u"Nobody sells: %1."_s.arg(names(none));
+        if (!unclear.isEmpty()) verdict << u"Not among the cheapest: %1."_s.arg(names(unclear));
+    }
+    m_survey = {{u"verdict"_s, verdict.join(u' ')}, {u"offer"_s, !m_corruptions.isEmpty() && !m_checkStarted}, {u"rows"_s, list}, {u"button"_s, u"Check corruptions"_s},
+                {u"hint"_s, u"which sell for more, up to %1 searches"_s.arg(CorruptionCheck(m_spec, m_corruptions).steps())},
+                {u"progress"_s, m_checkStarted && !done ? m_checkWait ? u"Trade site rate limit, continuing in %1s"_s.arg(m_checkWait) : u"Checking corruptions, search %1 of up to %2…"_s.arg(m_check.step() + 1).arg(m_check.steps()) : QString()},
+                {u"error"_s, done ? QString() : m_checkError}};
+    emit surveyChanged();
+}
+
+void App::showSurveyRow(int index)
+{
+    if (!m_corruptions.isEmpty()) {
+        if (index < 0 || index >= m_corruptions.size()) return;
+        m_shownCorruption = m_shownCorruption == index ? -1 : index; // a second click goes back
+        updateCorruptions();
+    } else {
+        if (index < 0 || index >= m_modPairs.size()) return;
+        m_filters.only({m_modPairs[index].first, m_modPairs[index].second});
+    }
+    m_debounce.stop();
+    search();
+}
+
+void App::closePanel()
+{
+    if (!m_priceVisible) return;
+    m_api.cancel();
+    m_api.cancelLook();
+    m_api.requestQuotes(u"pair"_s, {}, 0);
+    m_debounce.stop();
+    m_priceVisible = false;
+    m_itemText.clear();
+    emit changed();
+    releaseKeyboard();
+    updateWatch();
+}
+
+void App::openInBrowser()
+{
+    const QString url = m_api.browserUrl();
+    if (url.isEmpty()) return;
+    QDesktopServices::openUrl(QUrl(url, QUrl::StrictMode));
+    closePanel();
+}
+
+void App::cycleListing()
+{
+    // Instant buyout -> also in person (seller online) -> everything, including offline sellers
+    config.listing = config.listing == "securable"_L1 ? u"available"_s : config.listing == "available"_L1 ? u"any"_s : u"securable"_s;
+    saveConfig();
+    emit changed();
+    search();
+}
+
+// ---------------------------------------------------------------- settings
+
+void App::placeScale(const QRect &g) { m_scale = std::clamp(g.height() / 1200.0, 0.85, 1.8); }
+
+void App::saveConfig() { config.save(); }
+
+const Price *App::priceOf(const Item &item) const
+{
+    return item.rarity == "Unique"_L1 ? m_prices.findUnique(item.name, item.base) : m_prices.find(item.base);
+}
+
+void App::updateItemPrice()
+{
+    if (m_itemInfo.isEmpty()) return;
+    const Item &item = m_spec.item;
+    for (const QString &k : {u"price"_s, u"change"_s, u"listings"_s, u"stackPrice"_s, u"source"_s, u"history"_s}) m_itemInfo.remove(k);
+    if (const Price *p = priceOf(item)) {
+        m_itemInfo[u"price"_s] = m_prices.format(p->div);
+        m_itemInfo[u"change"_s] = p->change;
+        m_itemInfo[u"listings"_s] = p->listings;
+        if (item.stack > 1) m_itemInfo[u"stackPrice"_s] = m_prices.format(p->div * item.stack);
+        const qint64 age = (QDateTime::currentMSecsSinceEpoch() - m_prices.updatedAt()) / 60000;
+        m_itemInfo[u"source"_s] = u"poe.ninja · %1"_s.arg(age < 1 ? u"just now"_s : age < 60 ? u"%1 min ago"_s.arg(age) : u"%1 h ago"_s.arg(age / 60));
+        if (item.rarity != "Unique"_L1) updateHistory();
+    }
+    emit changed();
+}
+
+static QString shortUnit(const QString &unit) { return unit == "divine"_L1 ? u"div"_s : unit == "exalted"_L1 ? u"ex"_s : unit; }
+
+void App::updateHistory()
+{
+    const QString name = m_spec.item.base;
+    const History *h = m_prices.history(name);
+    if (!h) {
+        if (m_prices.historyLoading(name)) m_itemInfo[u"history"_s] = QVariantMap{{u"loading"_s, true}}; // keeps the space free
+        return;
+    }
+    // The unit: what was clicked, else what the price is shown in, else the most traded pair.
+    static const QStringList order{u"chaos"_s, u"divine"_s, u"exalted"_s};
+    QStringList units;
+    for (const QString &u : order) if (h->contains(u)) units << u;
+    if (units.isEmpty()) return;
+    const QString shown = m_itemInfo[u"price"_s].toString().section(u' ', -1);
+    QString unit = m_historyUnit;
+    if (!units.contains(unit)) unit = name == "Exalted Orb"_L1 && units.contains(u"divine"_s) ? u"divine"_s : units.first();
+    if (!units.contains(m_historyUnit))
+        for (const QString &u : units) if (shortUnit(u) == shown) unit = u;
+    const QVector<Day> &all = (*h)[unit];
+
+    // "1 Divine Orb = 1 div" says nothing; use the graph's unit instead.
+    const QString self = name == "Divine Orb"_L1 ? u"div"_s : name == "Exalted Orb"_L1 ? u"ex"_s : name == "Chaos Orb"_L1 ? u"chaos"_s : QString();
+    if (shown == self) {
+        m_itemInfo[u"price"_s] = PriceDb::number(all.last().rate) + u' ' + shortUnit(unit);
+        if (m_spec.item.stack > 1) m_itemInfo[u"stackPrice"_s] = PriceDb::number(all.last().rate * m_spec.item.stack) + u' ' + shortUnit(unit);
+    }
+    if (const auto c = changeOver(all, 7)) m_itemInfo[u"change"_s] = *c * 100;
+    else m_itemInfo.remove(u"change"_s);
+
+    const QVector<Day> days = all.size() > 30 ? all.last(30) : all;
+    const auto [lo, hi] = std::minmax_element(days.begin(), days.end(), [](const Day &a, const Day &b) { return a.rate < b.rate; });
+    const double room = std::max((hi->rate - lo->rate) * 0.08, hi->rate * 0.01), low = lo->rate - room, high = hi->rate + room;
+    const double span = std::max<qint64>(1, days.first().date.daysTo(days.last().date));
+    const QLocale english(QLocale::English);
+    QVariantList points, ticks;
+    for (const Day &d : days)
+        points << QVariantMap{{u"x"_s, days.first().date.daysTo(d.date) / span}, {u"y"_s, (high - d.rate) / (high - low)},
+                              {u"date"_s, english.toString(d.date, u"d MMM"_s)}, {u"text"_s, PriceDb::number(d.rate) + u' ' + shortUnit(unit)}};
+    for (const double t : axisTicks(low, high)) ticks << QVariantMap{{u"y"_s, (high - t) / (high - low)}, {u"text"_s, t > 0 ? PriceDb::number(t) : u"0"_s}};
+    QVariantMap out{{u"points"_s, points}, {u"ticks"_s, ticks}, {u"unit"_s, unit}, {u"units"_s, units}};
+
+    // Convert hints exist for divine against chaos and exalted, in leagues that start fresh.
+    const History *divine = m_prices.history(u"Divine Orb"_s);
+    if (divine && !self.isEmpty() && !isPermanent(m_league)) {
+        const QStringList pair{self, shortUnit(unit)};
+        const bool chaos = pair.contains(u"chaos"_s), ex = pair.contains(u"ex"_s);
+        if (pair.contains(u"div"_s) && (chaos || ex)) {
+            const auto hint = chaos ? buyChaosHint(divine->value(u"chaos"_s)) : sellExaltedHint(divine->value(u"exalted"_s));
+            out[u"hint"_s] = hint ? hint->title : QString();
+            out[u"hintDetail"_s] = hint ? hint->detail : u"No clear signal for converting between divine and %1 right now."_s.arg(chaos ? u"chaos"_s : u"exalted"_s);
+        }
+    }
+    m_itemInfo[u"history"_s] = out;
+}
+
+void App::cycleHistoryUnit()
+{
+    const QVariantMap h = m_itemInfo[u"history"_s].toMap();
+    const QStringList units = h[u"units"_s].toStringList();
+    if (units.size() < 2) return;
+    m_historyUnit = units[(units.indexOf(h[u"unit"_s].toString()) + 1) % units.size()];
+    updateItemPrice();
+}
+
+// A signal is announced once when it appears, not on every refresh while it lasts.
+void App::checkAlerts()
+{
+    const History *h = m_prices.history(u"Divine Orb"_s);
+    if (!h || !config.alerts || isPermanent(m_league)) return;
+    QFile f(cacheDir() + u"/alerts.json"_s);
+    QJsonObject told = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
+    f.close();
+    bool any = false;
+    auto tell = [&](const QString &kind, const QVector<Day> &days, const std::optional<Hint> &hint, int quietDays) {
+        if (!hint) return;
+        const QString key = m_league + u'/' + kind;
+        const QDate last = QDate::fromString(told[key].toString(), Qt::ISODate), today = days.last().date;
+        if (last.isValid() && last.daysTo(today) < quietDays) return;
+        told[key] = today.toString(Qt::ISODate);
+        any = true;
+        emit notify(hint->title + u". "_s + hint->detail);
+    };
+    const QVector<Day> chaos = h->value(u"chaos"_s), ex = h->value(u"exalted"_s);
+    tell(u"chaos"_s, chaos, buyChaosHint(chaos), 5);     // the hint looks 5 days ahead
+    tell(u"exalted"_s, ex, sellExaltedHint(ex), 365);    // once per league
+    if (!any) return;
+    QSaveFile out(f.fileName());
+    if (out.open(QIODevice::WriteOnly)) { out.write(QJsonDocument(told).toJson(QJsonDocument::Compact)); out.commit(); }
+}
+
+void App::setAlerts(bool on)
+{
+    if (on == config.alerts) return;
+    config.alerts = on;
+    saveConfig();
+    emit changed();
+    if (on) checkAlerts();
+}
+
+void App::updateListings()
+{
+    // Cheapest listings are often bait, so quote the middle of the first ten.
+    QVector<double> v;
+    for (QVariant &x : m_listings) {
+        QVariantMap m = x.toMap();
+        const double div = m["div"].toDouble();
+        const QString own = m["currency"].toString(), equiv = div > 0 ? m_prices.format(div) : QString();
+        // The seller's price stays as listed; the conversion is only worth showing if it adds something.
+        const bool same = equiv.endsWith(u' ' + own) || (config.currency == "auto"_L1 && (own == "div"_L1 || own == "ex"_L1));
+        m[u"equiv"_s] = same ? QString() : equiv;
+        if (div > 0 && v.size() < 10) v << div;
+        x = m;
+    }
+    std::sort(v.begin(), v.end());
+    m_summary = v.size() >= 3 ? m_prices.format(v[v.size() / 2]) : QString();
+    emit resultsChanged();
+}
+
+void App::openSettings()
+{
+    const QRect g = m_game && m_game->gameFound() ? m_game->geometry() : QGuiApplication::primaryScreen()->geometry();
+    placeScale(g);
+    const int width = int(440 * m_scale);
+    // Take the price panel's place if there is one, otherwise the middle of the game.
+    m_settingsArea = QRect(m_priceVisible ? m_panel.left() : g.center().x() - width / 2, g.top() + int(g.height() * (m_priceVisible ? 0.06 : 0.2)), width, int(g.height() * 0.78));
+    m_settingsNote.clear();
+    m_settingsVisible = true;
+    emit changed();
+    updateWatch();
+}
+
+void App::closeSettings()
+{
+    if (!m_settingsVisible) return;
+    m_settingsVisible = false;
+    releaseKeyboard();
+    emit changed();
+    updateWatch();
+    if (m_priceVisible && m_rebuild) showItem(QString(m_itemText), false);
+    else if (m_priceVisible && m_research && m_itemInfo.value(u"searchable"_s).toBool()) search();
+    m_rebuild = m_research = false;
+}
+
+void App::closeAll()
+{
+    m_rebuild = m_research = false;
+    closeSettings();
+    closePanel();
+    hideRewards();
+}
+
+void App::selectLeague(const QString &league)
+{
+    if (!m_data.leagues.contains(league)) return;
+    // The first entry is the current challenge league; "auto" moves on with it next season.
+    config.league = league == m_data.leagues.first() ? u"auto"_s : league;
+    saveConfig();
+    if (league != m_league) { setLeague(league); m_rebuild = true; }
+    emit leaguesChanged();
+}
+
+void App::selectCurrency(const QString &currency)
+{
+    if (!kCurrencies.contains(currency)) return;
+    config.currency = currency;
+    saveConfig();
+    m_prices.setCurrency(currency);
+    updateItemPrice();
+    updateSurvey();
+    updateListings();
+    if (m_rewardsVisible) { m_rewards = priceRewards(m_rewardRows); placeRewards(); }
+    emit changed();
+}
+
+void App::selectListing(const QString &listing)
+{
+    if (!kListings.contains(listing) || listing == config.listing) return;
+    config.listing = listing;
+    m_research = true;
+    saveConfig();
+    emit changed();
+}
+
+void App::setSearchRange(double percent)
+{
+    percent = std::clamp(percent, 0.0, 50.0);
+    if (percent == config.range) return;
+    config.range = percent;
+    m_rebuild = true;
+    saveConfig();
+    emit changed();
+}
+
+QVariantMap App::keys() const { return {{u"price"_s, config.priceKey}, {u"expedition"_s, config.expeditionKey}, {u"settings"_s, config.settingsKey}}; }
+
+QString App::bindHotkeys()
+{
+    if (!m_game) return {};
+    m_game->clearHotkeys();
+    for (const auto &[name, key] : {std::pair{u"price"_s, config.priceKey}, std::pair{u"expedition"_s, config.expeditionKey}, std::pair{u"settings"_s, config.settingsKey}})
+        if (!m_game->addHotkey(name, key)) return u"\"%1\" is not a usable hotkey."_s.arg(key);
+    return {};
+}
+
+bool App::setHotkey(const QString &name, int key, int modifiers)
+{
+    QString text;
+    if (key >= Qt::Key_F1 && key <= Qt::Key_F12) text = u"F%1"_s.arg(key - Qt::Key_F1 + 1);
+    else if ((key >= Qt::Key_A && key <= Qt::Key_Z) || (key >= Qt::Key_0 && key <= Qt::Key_9)) text = QChar(key);
+    const bool ctrl = modifiers & Qt::ControlModifier, alt = modifiers & Qt::AltModifier, shift = modifiers & Qt::ShiftModifier;
+    auto refuse = [this](const QString &why) { m_settingsNote = why; emit changed(); return false; };
+    if (text.isEmpty()) return refuse(u"Use a letter, a digit or F1–F12."_s);
+    if (!ctrl && !alt && !text.startsWith(u'F')) return refuse(u"Add Ctrl or Alt, or the key stops working in the game."_s);
+    if (!ctrl && !alt && text == "F"_L1) return refuse(u"Add Ctrl or Alt, or the key stops working in the game."_s);
+    text = (ctrl ? u"Ctrl+"_s : QString()) + (alt ? u"Alt+"_s : QString()) + (shift ? u"Shift+"_s : QString()) + text;
+    if (text == "Ctrl+C"_L1 || text == "Ctrl+Alt+C"_L1) return refuse(u"%1 is the game's own copy key."_s.arg(text));
+    QString *target = name == "price"_L1 ? &config.priceKey : name == "expedition"_L1 ? &config.expeditionKey : name == "settings"_L1 ? &config.settingsKey : nullptr;
+    if (!target) return false;
+    for (const QString *other : {&config.priceKey, &config.expeditionKey, &config.settingsKey})
+        if (other != target && !other->compare(text, Qt::CaseInsensitive)) return refuse(u"%1 is already used for something else here."_s.arg(text));
+    *target = text;
+    saveConfig();
+    m_settingsNote = bindHotkeys();
+    if (m_game && m_game->takenHotkeys().contains(text)) m_settingsNote = u"%1 is taken by another program and won't reach this one."_s.arg(text);
+    emit changed();
+    emit leaguesChanged(); // the tray tooltip lists the keys
+    return true;
+}
+
+void App::wantKeyboard(QObject *window)
+{
+    auto *w = qobject_cast<QQuickWindow *>(window);
+    if (!w || !m_game) return;
+    m_keyboard = true;
+    m_game->focusWindow(w->winId());
+}
+
+void App::releaseKeyboard()
+{
+    if (m_keyboard && m_game) m_game->focusGame();
+    m_keyboard = false;
+}
+
+// ---------------------------------------------------------------- expedition
+
+QVector<RewardRow> App::readPanel(const QImage &image, int uiHeight)
+{
+    if (!m_reader) m_reader = std::make_unique<RunePanelReader>();
+    return m_reader->read(image, uiHeight, m_names);
+}
+
+App::RewardPrice App::rewardPrice(const RewardRow &row, QVector<QPair<QString, int>> *missing) const
+{
+    if (row.name.isEmpty()) return {};
+    if (const Price *p = m_prices.find(row.name)) return {p->div};
+    const int colon = int(row.name.indexOf(": "_L1));
+    if (colon < 0) return {};
+    const QString gem = row.name.mid(colon + 2);
+    if (const Price *p = m_prices.find(gem)) return {p->div};
+    // "Skill: X" doesn't say which level you get. Level 20 is the most it can be worth.
+    const bool support = row.name.startsWith("Support"_L1), upTo = !support && !row.level;
+    const int level = support ? 0 : row.level ? row.level : 20;
+    const auto known = m_api.gemPrice(gem, level);
+    if (!known.known && missing) missing->append({gem, level});
+    return {known.div, upTo, !known.known};
+}
+
+QVariantList App::priceRewards(const QVector<RewardRow> &rows) const
+{
+    QVariantList out;
+    double best = 0;
+    QVector<RewardPrice> prices;
+    for (const RewardRow &r : rows) {
+        prices << rewardPrice(r);
+        if (r.qtyClear && !prices.last().upTo) best = std::max(best, prices.last().div * r.qty);
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const RewardRow &r = rows[i];
+        if (r.name.isEmpty()) continue; // not a reward line, or not readable: say nothing rather than guess
+        const RewardPrice &p = prices[i];
+        const double total = r.qtyClear ? p.div * r.qty : 0;
+        QVariantMap m{{u"name"_s, r.name}, {u"qty"_s, r.qty}, {u"y"_s, r.rect.center().y()}, {u"best"_s, !p.upTo && total > 0 && total >= best * 0.999},
+                      {u"share"_s, best > 0 && !p.upTo ? total / best : 0}, {u"price"_s, QString()}, {u"each"_s, QString()}, {u"pending"_s, p.pending},
+                      {u"note"_s, r.name.startsWith("Uncut "_L1) && p.div <= 0 ? u"depends on level"_s : u"no price"_s}};
+        if (p.div > 0) {
+            m[u"price"_s] = p.upTo ? u"under "_s + m_prices.format(p.div) : r.qtyClear ? m_prices.format(total) : m_prices.format(p.div) + u" each"_s;
+            if (r.qtyClear && r.qty > 1) m[u"each"_s] = m_prices.format(p.div) + u" each"_s;
+        }
+        if (r.essence) m[u"best"_s] = m_prices.exaltedPerDiv() > 0 && p.div * m_prices.exaltedPerDiv() >= 5; // you get all of them: mark what is worth opening it for
+        out << m;
+    }
+    double sum = 0;
+    int priced = 0;
+    for (int i = 0; i < rows.size(); ++i) if (rows[i].essence && prices[i].div > 0) { sum += prices[i].div; ++priced; }
+    if (priced > 1) { auto m = out.last().toMap(); m[u"each"_s] = u"all: "_s + m_prices.format(sum); out.last() = m; }
+    return out;
+}
+
+void App::scanRewards(Scan why)
+{
+    const bool rescan = why != Scan::Hotkey;
+    if (m_scanning && why == Scan::Refresh) { m_rescan.start(60); return; }
+    if (m_scanning || !m_game || !m_game->gameFound()) return;
+    if (!m_reader || !m_reader->isReady()) { if (!rescan) emit notify(u"OCR is not ready yet."_s); return; }
+    m_scanning = true;
+    const QRect game = m_game->geometry();
+    std::thread([this, game, rescan, why] {
+        QString error;
+        QElapsedTimer t;
+        t.start();
+        QImage image = captureKWin(&error);
+        const qint64 captured = t.elapsed();
+        QMetaObject::invokeMethod(this, [this, image, error, game, rescan, why, captured]() mutable {
+            if (rescan && !m_rewardsVisible) { m_scanning = false; return; } // dismissed meanwhile
+            if (image.isNull()) image = m_game->grabWindow();
+            if (looksBlank(image)) image = captureGrim(game);
+            if (looksBlank(image)) {
+                m_scanning = false;
+                if (rescan) { hideRewards(); return; }
+                emit notify(u"Can't capture the game window. "_s + error);
+                return;
+            }
+            if (why == Scan::Watch && !areasChanged(m_rewardImage, image, m_rewardRects)) { m_scanning = false; return; }
+            std::thread([this, image, game, rescan, captured, names = m_names] {
+                QElapsedTimer t;
+                t.start();
+                const auto rows = m_reader->read(image, image.height(), names);
+                const qint64 took = t.elapsed();
+                QMetaObject::invokeMethod(this, [this, rows, image, game, rescan, captured, took] {
+                    m_scanning = false;
+                    qInfo("expedition: capture %lld ms, ocr %lld ms, %lld rows", captured, took, qlonglong(rows.size()));
+                    if (rescan && !m_rewardsVisible) return; // dismissed meanwhile
+                    showRewards(rows, image, game);
+                });
+            }).detach();
+        });
+    }).detach();
+}
+
+void App::showRewards(const QVector<RewardRow> &rows, const QImage &image, const QRect &game)
+{
+    m_rewards = priceRewards(rows);
+    if (m_rewards.isEmpty()) {
+        const bool was = m_rewardsVisible;
+        hideRewards();
+        if (!was) emit notify(u"No expedition rewards or essences found on screen."_s);
+        return;
+    }
+    m_rewardScale = double(game.height()) / image.height();
+    const double k = m_rewardScale;
+    m_rewardRows = rows;
+    placeScale(game);
+    const int right = game.left() + int(rows.first().panelRight * k);
+    m_rewardArea = QRect(right + int(game.height() * 0.022), game.top(), int(300 * m_scale), game.height());
+    if (m_rewardArea.right() > game.right()) m_rewardArea.moveRight(game.right());
+    placeRewards();
+    if (m_prices.size()) { // listings are in many currencies, so the rates have to be there first
+        QVector<QPair<QString, int>> missing;
+        for (const RewardRow &r : rows) rewardPrice(r, &missing);
+        m_api.requestGems(missing);
+    }
+    m_rewardNote = m_prices.size() ? QString() : u"Prices are still loading…"_s;
+    m_rewardsVisible = true;
+    m_rewardImage = image;
+    m_rewardRects.clear();
+    for (const RewardRow &r : rows) if (!r.name.isEmpty()) m_rewardRects << r.rect;
+    m_watch.start();
+    emit rewardsChanged();
+    emit changed();
+    updateWatch();
+}
+
+void App::placeRewards()
+{
+    for (QVariant &v : m_rewards) { auto m = v.toMap(); m[u"y"_s] = int(m[u"y"_s].toInt() * m_rewardScale); v = m; }
+    emit rewardsChanged();
+}
+
+void App::hideRewards()
+{
+    if (!m_rewardsVisible) return;
+    m_rewardsVisible = false;
+    m_rescan.stop();
+    m_watch.stop();
+    m_api.requestGems({});
+    m_rewardImage = {};
+    emit rewardsChanged();
+    updateWatch();
+}
