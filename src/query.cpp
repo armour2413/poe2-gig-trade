@@ -297,6 +297,11 @@ SearchSpec buildSearch(const Item &item, double range)
         if (mods >= 3) prop({}, u"match"_s, u"Mods in common"_s, mods - 1, true, false, true);
     }
 
+    // --- tablets: a used one is worth less, whatever else is on it. Last, so that it doesn't count as one of the picks above.
+    if (item.category == "TowerAugment"_L1)
+        for (Filter *f : stats())
+            if (f->hasValue && (f->label.contains("uses remaining"_L1) || f->label.contains("use remaining"_L1))) { f->enabled = true; f->bound = f->value; }
+
     // --- item state
     if (item.ilvl && !unique && item.category != "Map"_L1 && item.category != "Sanctum Relic"_L1 && item.category != "TowerAugment"_L1) {
         const int useful = std::min(item.ilvl, 82);
@@ -360,7 +365,7 @@ QJsonObject SearchSpec::toJson() const
         else statGroups << QJsonObject{{"type"_L1, "count"_L1}, {"value"_L1, QJsonObject{{"min"_L1, 1}}}, {"filters"_L1, list}};
     }
 
-    if (unique && !item.unidentified && !item.name.isEmpty()) query["name"_L1] = item.name;
+    if (unique && !item.name.isEmpty()) query["name"_L1] = item.name;
     if (useBase) query["type"_L1] = item.base;
     else if (!item.tradeCategory.isEmpty()) option(u"type_filters"_s, u"category"_s, item.tradeCategory);
     if (!item.tradeCategory.isEmpty() && item.rarity != "Currency"_L1 && !(brief && unique))

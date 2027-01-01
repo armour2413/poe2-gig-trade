@@ -12,8 +12,11 @@
 #include <QLockFile>
 #include <QMenu>
 #include <QPainter>
+#include <QNetworkAccessManager>
+#include <QNetworkDiskCache>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlNetworkAccessManagerFactory>
 #include <QSystemTrayIcon>
 #include <QTextStream>
 #include <QUrl>
@@ -71,6 +74,29 @@ static int runTool(App &app, const QString &itemFile, const QString &ocrFile, in
     }
     return rows.isEmpty();
 }
+
+// The pictures of items are downloaded once and then kept: a changed one gets another address.
+class PictureLoader : public QNetworkAccessManager {
+public:
+    explicit PictureLoader(QObject *parent) : QNetworkAccessManager(parent)
+    {
+        auto *cache = new QNetworkDiskCache(this);
+        cache->setCacheDirectory(cacheDir() + u"/pictures"_s);
+        cache->setMaximumCacheSize(30 * 1024 * 1024);
+        setCache(cache);
+    }
+protected:
+    QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *data) override
+    {
+        QNetworkRequest r(request);
+        r.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferCache);
+        r.setTransferTimeout(15000);
+        return QNetworkAccessManager::createRequest(op, r, data);
+    }
+};
+struct Pictures : QQmlNetworkAccessManagerFactory {
+    QNetworkAccessManager *create(QObject *parent) override { return new PictureLoader(parent); }
+};
 
 int main(int argc, char **argv)
 {
@@ -135,7 +161,9 @@ int main(int argc, char **argv)
 
     GameFont font;
 
+    Pictures pictures;
     QQmlApplicationEngine engine;
+    engine.setNetworkAccessManagerFactory(&pictures);
     engine.rootContext()->setContextProperty(u"gameFont"_s, &font);
     engine.rootContext()->setContextProperty(u"app"_s, &app);
     engine.load(QUrl(u"qrc:/qml/Main.qml"_s));

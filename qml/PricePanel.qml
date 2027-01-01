@@ -34,6 +34,46 @@ Window {
             onClosed: app.closePanel()
         }
 
+        // Which one an unidentified unique is: a list to choose from, then small to change it
+        Column {
+            id: choose
+            readonly property bool open: app.uniqueChoices.length > 0 && !app.uniqueChoices.some(c => c.on)
+            visible: open
+            width: parent.width
+            Label { width: parent.width; text: "Unidentified. Which one is it?"; color: Theme.dim; bottomPadding: Theme.px(4) }
+            Repeater {
+                model: choose.open ? app.uniqueChoices : []
+                delegate: Rectangle {
+                    required property var modelData
+                    width: choose.width; height: Theme.px(modelData.picture ? 66 : 32)
+                    color: pick.containsMouse ? "#33270f" : "transparent"
+                    Image {
+                        id: picture
+                        x: Theme.px(6); width: Theme.px(84); height: Theme.px(60)
+                        anchors.verticalCenter: parent.verticalCenter
+                        source: modelData.picture
+                        asynchronous: true; smooth: true; mipmap: true
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    Label {
+                        anchors { left: picture.right; leftMargin: Theme.px(10); right: worth.left; rightMargin: Theme.px(8); verticalCenter: parent.verticalCenter }
+                        text: modelData.name; color: Theme.rarity["Unique"]
+                    }
+                    Label { id: worth; anchors { right: parent.right; rightMargin: Theme.px(6); verticalCenter: parent.verticalCenter } text: modelData.price || "no price"; color: modelData.price ? Theme.gold : Theme.dim }
+                    MouseArea { id: pick; anchors.fill: parent; hoverEnabled: true; onClicked: app.chooseUnique(modelData.name) }
+                }
+            }
+        }
+        Flow {
+            visible: app.uniqueChoices.length > 0 && !choose.open
+            width: parent.width
+            spacing: Theme.px(6)
+            Repeater {
+                model: choose.open ? [] : app.uniqueChoices
+                delegate: Chip { required property var modelData; text: modelData.name; on: modelData.on; onClicked: app.chooseUnique(modelData.name) }
+            }
+        }
+
         // Market price from poe.ninja
         Item {
             visible: !!app.item.price
@@ -242,7 +282,7 @@ Window {
                 delegate: Item {
                     width: surveyList.width
                     height: Math.max(Theme.px(24), surveyText.implicitHeight + Theme.px(6))
-                    Rectangle { anchors.fill: parent; color: "#ffffff"; opacity: modelData.shown ? 0.1 : surveyArea.containsMouse ? 0.05 : 0 }
+                    Rectangle { anchors.fill: parent; color: "#ffffff"; opacity: modelData.shown ? 0.1 : surveyArea.containsMouse && modelData.index >= 0 ? 0.05 : 0 }
                     Label {
                         id: surveyText
                         anchors { left: parent.left; leftMargin: Theme.px(4); right: surveyPrice.left; rightMargin: Theme.px(8); verticalCenter: parent.verticalCenter }
@@ -273,6 +313,7 @@ Window {
             }
         }
 
+        Label { visible: !!app.survey.headline; width: parent.width; text: "◆ " + (app.survey.headline ?? ""); color: Theme.gold; font.pixelSize: Theme.px(16) }
         Label {
             visible: !!app.survey.verdict
             width: parent.width

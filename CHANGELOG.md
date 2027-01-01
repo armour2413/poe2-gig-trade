@@ -3,6 +3,16 @@
 Versions are named after the Path of Exile 2 version they are made for, followed by a build number: `1.0.1-4` is the
 fourth build for Path of Exile 2 1.0.1.
 
+## 1.0.1-7 (2027-01-01)
+
+### Added
+- Unidentified uniques can be priced. If it can be one of several, choose which one it is; each is shown with its
+  picture and price.
+- "Identify it?" on unidentified uniques: tells whether one is worth more as it is, or identified.
+
+### Fixed
+- Tablets: the uses remaining are now always part of the search, with at least as many as yours has.
+
 ## 1.0.1-6 (2027-01-01)
 
 ### Added

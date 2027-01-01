@@ -1,6 +1,7 @@
 #pragma once
 #include "changelog.h"
 #include "corruption.h"
+#include "identify.h"
 #include "gamelink.h"
 #include "net.h"
 #include "query.h"
@@ -69,6 +70,7 @@ class App : public QObject {
     Q_PROPERTY(QRect panel READ panel NOTIFY placesChanged)
     Q_PROPERTY(double uiScale READ uiScale NOTIFY changed)
     Q_PROPERTY(QVariantMap item READ item NOTIFY changed)
+    Q_PROPERTY(QVariantList uniqueChoices READ uniqueChoices NOTIFY changed)
     Q_PROPERTY(QAbstractItemModel *filters READ filters CONSTANT)
     Q_PROPERTY(QVariantList listings READ listings NOTIFY resultsChanged)
     Q_PROPERTY(QString status READ status NOTIFY resultsChanged)
@@ -115,6 +117,9 @@ public:
     QRect panel() const { return m_price.area; }
     double uiScale() const { return m_scale; }
     QVariantMap item() const { return m_itemInfo; }
+    // What an unidentified unique can be, dearest first. Empty if there is nothing to choose.
+    QVariantList uniqueChoices() const;
+    Q_INVOKABLE void chooseUnique(const QString &name);
     QAbstractItemModel *filters() { return &m_filters; }
     QVariantList listings() const { return m_listings; }
     QString status() const { return m_status; }
@@ -232,7 +237,10 @@ private:
     void loadCheck();                            // what is known about corruptions at the ticked rolls
     void stepCorruptions();
     void updateCorruptions();
-    void updateSurvey() { if (m_corruptions.isEmpty()) updatePairs(); else updateCorruptions(); }
+    bool canIdentify() const;
+    void stepIdentify();
+    void updateIdentify();
+    void updateSurvey() { if (canIdentify()) updateIdentify(); else if (m_corruptions.isEmpty()) updatePairs(); else updateCorruptions(); }
     void updateListings();
     void placeScale(const QRect &game);
     Place *place(const QString &name);
@@ -273,6 +281,9 @@ private:
     struct CheckedUnique { CorruptionCheck check; qint64 at = 0; };
     QHash<QString, CheckedUnique> m_checked;     // finished ones, for two hours
     CorruptionCheck m_check;
+    struct Identified { IdentifyCheck check; qint64 at = 0; };
+    QHash<QString, Identified> m_identified;     // as well
+    IdentifyCheck m_identify;
     QString m_checkKey, m_checkError;
     bool m_checkStarted = false;
     int m_checkWait = 0;                         // seconds, for the rate limit
@@ -299,6 +310,8 @@ private:
     bool m_stringsVisible = false, m_stringsEditing = false;
     bool m_settingsVisible = false, m_rebuild = false, m_research = false;
     QVariantMap m_itemInfo;
+    QStringList m_uniques;                       // an unidentified unique is one of these
+    QString m_chosenUnique;
     QVariantList m_listings, m_rewards;
     QRect m_rewardArea;
     QImage m_rewardImage;           // what the labels were read from, to notice when it changes

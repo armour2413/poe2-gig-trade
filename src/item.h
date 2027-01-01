@@ -31,6 +31,7 @@ public:
     bool find(const QString &text, const QString &type, const QString &category, const QString &rarity,
               const QString &refName, Hit *out) const;
     bool findTradeText(const QString &text, const QString &type, bool local, Hit *out) const;
+    int betterOf(const QString &tradeId) const;      // as Stat::better, for the value the trade site uses; 0 if unknown
     int size() const { return int(m_groups.size()); }
 private:
     std::vector<StatGroup> m_groups;
@@ -70,6 +71,7 @@ struct Item {
 struct ItemCatalog {
     QSet<QString> bases;
     QMultiHash<QString, QString> uniquesByBase; // base -> unique names
+    QStringList uniquesOn(const QString &base) const; // by name, each once
     QStringList names;                          // everything a reward line could say
     QHash<QString, QString> tagByName;          // currency-like items
     void load(const QByteArray &itemsJson, const QByteArray &staticJson);

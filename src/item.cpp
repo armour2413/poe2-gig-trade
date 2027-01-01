@@ -197,6 +197,24 @@ void ItemCatalog::load(const QByteArray &itemsJson, const QByteArray &staticJson
     names.sort();
 }
 
+int StatDb::betterOf(const QString &tradeId) const
+{
+    for (const StatGroup &g : m_groups)
+        for (const Stat &s : g.stats)
+            for (const QStringList &ids : s.ids)
+                if (ids.contains(tradeId)) return s.inverted ? -s.better : s.better;
+    return 0;
+}
+
+QStringList ItemCatalog::uniquesOn(const QString &base) const
+{
+    QStringList names = uniquesByBase.values(base);
+    names.removeDuplicates();
+    names.removeAll(u"INCOMPLETE"_s); // a leftover in the trade site's own list
+    names.sort();
+    return names;
+}
+
 QString ItemCatalog::baseIn(const QString &magicName) const
 {
     const QStringList words = magicName.split(u' ', Qt::SkipEmptyParts);

@@ -1,4 +1,5 @@
 #include "net.h"
+#include <QRegularExpression>
 #include <QTimer>
 #include <QDateTime>
 #include <QDir>
@@ -223,11 +224,15 @@ void PriceDb::loadFile(const QByteArray &json, const QString &type)
         if (const double ex = core["rates"].toObject()["exalted"].toDouble(); ex > 0) m_exalted = ex;
     if (type.startsWith("Unique"_L1)) {
         QHash<QString, Price> fresh;
+        QHash<QString, QString> pictures;
         for (const auto v : o["lines"].toArray()) {
             const QJsonObject l = v.toObject();
             const Price p{l["primaryValue"].toDouble(), l["sparkLine"].toObject()["totalChange"].toDouble(), l["listingCount"].toInt()};
-            if (p.div <= 0) continue;
             const QString name = l["name"].toString();
+            // Only from the game's own server, whatever else the list may say.
+            if (const QString icon = l["icon"].toString(); icon.startsWith("https://web.poecdn.com/"_L1))
+                for (const QString &key : {name, name + u'|' + l["baseType"].toString()}) if (!pictures.contains(key)) pictures.insert(key, icon);
+            if (p.div <= 0) continue;
             // Variants share a name; the most listed one is what people mean.
             for (const QString &key : {name, name + u'|' + l["baseType"].toString()}) {
                 const auto old = fresh.constFind(key);
@@ -235,6 +240,7 @@ void PriceDb::loadFile(const QByteArray &json, const QString &type)
             }
         }
         m_prices.insert(fresh);
+        m_pictures.insert(pictures); // replaces those that have changed
         return;
     }
     QHash<QString, QString> names;
@@ -256,11 +262,12 @@ void PriceDb::loadFile(const QByteArray &json, const QString &type)
 
 void PriceDb::save() const
 {
-    QJsonObject prices, tags, details;
+    QJsonObject prices, tags, details, pictures;
+    for (auto it = m_pictures.begin(); it != m_pictures.end(); ++it) pictures[it.key()] = it.value();
     for (auto it = m_details.begin(); it != m_details.end(); ++it) details[it.key()] = it.value();
     for (auto it = m_prices.begin(); it != m_prices.end(); ++it) prices[it.key()] = QJsonArray{it->div, it->change, it->listings};
     for (auto it = m_tags.begin(); it != m_tags.end(); ++it) tags[it.key()] = it.value();
-    writeFile(cacheDir() + u"/prices.json"_s, QJsonDocument(QJsonObject{{"league"_L1, m_league}, {"updated"_L1, double(m_updated)}, {"exalted"_L1, m_exalted}, {"prices"_L1, prices}, {"tags"_L1, tags}, {"details"_L1, details}}).toJson(QJsonDocument::Compact));
+    writeFile(cacheDir() + u"/prices.json"_s, QJsonDocument(QJsonObject{{"league"_L1, m_league}, {"updated"_L1, double(m_updated)}, {"exalted"_L1, m_exalted}, {"prices"_L1, prices}, {"tags"_L1, tags}, {"details"_L1, details}, {"pictures"_L1, pictures}}).toJson(QJsonDocument::Compact));
 }
 
 bool PriceDb::restore()
@@ -271,7 +278,9 @@ bool PriceDb::restore()
     m_exalted = o["exalted"].toDouble();
     const QJsonObject details = o["details"].toObject();
     for (auto it = details.begin(); it != details.end(); ++it) m_details.insert(it.key(), it.value().toString());
-    if (details.isEmpty()) m_updated = 0; // saved by an older version: fetch again
+    const QJsonObject pictures = o["pictures"].toObject();
+    for (auto it = pictures.begin(); it != pictures.end(); ++it) m_pictures.insert(it.key(), it.value().toString());
+    if (details.isEmpty() || pictures.isEmpty()) m_updated = 0; // saved by an older version: fetch again
     const QJsonObject prices = o["prices"].toObject(), tags = o["tags"].toObject();
     for (auto it = prices.begin(); it != prices.end(); ++it) { const auto a = it.value().toArray(); m_prices.insert(it.key(), {a[0].toDouble(), a[1].toDouble(), a[2].toInt()}); }
     for (auto it = tags.begin(); it != tags.end(); ++it) m_tags.insert(it.key(), it.value().toDouble());
@@ -336,6 +345,20 @@ const Price *PriceDb::findUnique(const QString &name, const QString &base) const
 {
     const Price *p = find(name + u'|' + base);
     return p ? p : find(name);
+}
+
+QStringList PriceDb::uniquesOn(const QString &base) const
+{
+    QStringList names;
+    for (auto it = m_prices.begin(); it != m_prices.end(); ++it)
+        if (const qsizetype bar = it.key().indexOf(u'|'); bar > 0 && QStringView(it.key()).mid(bar + 1) == base) names << it.key().left(bar);
+    return names;
+}
+
+QString PriceDb::pictureOf(const QString &name, const QString &base) const
+{
+    const QString exact = m_pictures.value(name + u'|' + base);
+    return exact.isEmpty() ? m_pictures.value(name) : exact;
 }
 
 double PriceDb::currencyInDiv(const QString &tag) const
@@ -583,6 +606,24 @@ void TradeApi::later(RateLimiter &limiter, double share, int look, std::function
     QTimer::singleShot(std::min<qint64>(wait, 500), this, [this, &limiter, share, look, fn] { later(limiter, share, look, fn); });
 }
 
+void TradeApi::readMods(const QJsonObject &item, Seen *to)
+{
+    static const QRegularExpression markup(u"\\[(?:[^\\]|]*\\|)?([^\\]]*)\\]"_s);
+    to->veiled = !item["veiledMods"].toArray().isEmpty();
+    for (const auto v : item["explicitMods"].toArray()) {
+        const QJsonObject o = v.toObject();
+        SeenMod m{o["hash"].toString(), o["description"].toString().replace(markup, u"\\1"_s).replace(u'\n', u' '), {}};
+        if (m.id.startsWith("stat."_L1)) m.id.remove(0, 5);
+        for (const auto part : o["mods"].toArray())
+            for (const auto g : part.toObject()["magnitudes"].toArray()) {
+                const QString lo = g.toObject()["min"].toVariant().toString(), hi = g.toObject()["max"].toVariant().toString();
+                m.decimal |= lo.contains(u'.') || hi.contains(u'.');
+                m.ranges.emplace_back(lo.toDouble(), hi.toDouble());
+            }
+        if (!m.id.isEmpty()) to->mods << m;
+    }
+}
+
 void TradeApi::look(const QJsonObject &query, int pages, double share, SeenHandler done)
 {
     const int look = ++m_lookGeneration;
@@ -620,6 +661,7 @@ void TradeApi::lookFetch(const QStringList &ids, const QString &query, int total
                 const QJsonObject o = results.at(i).toObject(); // sold in the meantime: empty, but still counts
                 Seen s{o["listing"].toObject()["account"].toObject()["name"].toString(), o.isEmpty() ? 0 : toListing(o)["div"].toDouble(), {}};
                 for (const auto h : o["item"].toObject()["extended"].toObject()["hashes"].toObject()["enchant"].toArray()) s.enchants << h.toArray().at(0).toString();
+                readMods(o["item"].toObject(), &s);
                 seen << s;
             }
             lookFetch(ids.mid(kPage), query, total, seen, share, look, done);

@@ -56,6 +56,8 @@ public:
     void refreshIfStale();
     const Price *find(const QString &name) const;
     const Price *findUnique(const QString &name, const QString &base) const;
+    QStringList uniquesOn(const QString &base) const;    // those with a price
+    QString pictureOf(const QString &name, const QString &base) const; // a link; empty if unknown
     double currencyInDiv(const QString &tradeTag) const; // 0 if unknown
     double exaltedPerDiv() const { return m_exalted; }
     int size() const { return int(m_prices.size()); }
@@ -81,6 +83,7 @@ private:
     QString m_league;
     QHash<QString, Price> m_prices;
     QHash<QString, double> m_tags;
+    QHash<QString, QString> m_pictures;           // of uniques, by name and by name|base
     QHash<QString, QString> m_details;            // name -> "type/id" on poe.ninja
     struct Stored { History data; qint64 at = 0; };
     QHash<QString, Stored> m_history;
@@ -113,10 +116,13 @@ public:
     Quote gemPrice(const QString &name, int level) const { return quote(gemKey(name, level)); }
     void requestGems(const QVector<QPair<QString, int>> &gems);
 
-    // The cheapest listings of a search with what corrupting added, for CorruptionCheck. One at a time.
-    struct Seen { QString seller; double div = 0; QStringList enchants; };
+    // The cheapest listings of a search with what corrupting added and how they rolled, for CorruptionCheck and
+    // IdentifyCheck. One at a time.
+    struct SeenMod { QString id, text; QVector<std::pair<double, double>> ranges; bool decimal = false; }; // as on the trade site
+    struct Seen { QString seller; double div = 0; QStringList enchants; QVector<SeenMod> mods = {}; bool veiled = false; };
     using SeenHandler = std::function<void(const QVector<Seen> &listings, int total, const QString &error)>;
     void look(const QJsonObject &query, int pages, double share, SeenHandler done);
+    static void readMods(const QJsonObject &item, Seen *to);
     void cancelLook() { ++m_lookGeneration; }
 signals:
     void lookWaiting(int seconds);               // for the rate limit; 0: going on

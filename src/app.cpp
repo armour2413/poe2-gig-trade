@@ -218,10 +218,10 @@ App::App(QObject *parent) : QObject(parent), m_data(&m_nam), m_prices(&m_nam), m
         updateListings();
         setStatus(total ? u"%1 listed"_s.arg(total >= 10000 ? u"10000+"_s : QString::number(total)) : u"No matches. Untick or lower a filter."_s, !complete);
     });
-    connect(&m_api, &TradeApi::lookWaiting, this, [this](int s) { if (s != m_checkWait) { m_checkWait = s; updateCorruptions(); } });
+    connect(&m_api, &TradeApi::lookWaiting, this, [this](int s) { if (s != m_checkWait) { m_checkWait = s; updateSurvey(); } });
     connect(&m_api, &TradeApi::quoteFailed, this, [this](const QString &why) { if (m_pairsWanted) { m_pairError = why; updatePairs(); } });
     connect(&m_api, &TradeApi::quoted, this, [this] {
-        if (m_corruptions.isEmpty()) updatePairs();
+        if (m_corruptions.isEmpty()) updateSurvey();
         if (!m_rewardsVisible) return;
         m_rewards = priceRewards(m_rewardRows);
         placeRewards();
@@ -429,9 +429,18 @@ void App::onClipboard()
 
 void App::showItem(const QString &text, bool place)
 {
-    const auto item = ItemParser(m_stats, m_catalog).parse(QString(text).remove(u'\r'));
+    auto item = ItemParser(m_stats, m_catalog).parse(QString(text).remove(u'\r'));
     if (!item) return;
     m_itemText = text;
+    // The game doesn't name an unidentified unique, but the trade site finds it by its name all the same.
+    if (place) m_chosenUnique.clear();
+    m_uniques = item->unidentified && item->rarity == "Unique"_L1 && item->name.isEmpty() ? m_catalog.uniquesOn(item->base) : QStringList();
+    // The trade site's list is a day old at times. Prices are newer, so a unique that was just added is among them.
+    if (item->unidentified && item->rarity == "Unique"_L1 && item->name.isEmpty())
+        for (const QString &name : m_prices.uniquesOn(item->base)) if (!m_uniques.contains(name)) m_uniques << name;
+    if (m_uniques.size() == 1) item->name = m_uniques.first();
+    else if (m_uniques.contains(m_chosenUnique)) item->name = m_chosenUnique;
+    const bool choosing = m_uniques.size() > 1 && item->name.isEmpty();
     m_spec = buildSearch(*item, config.range);
     m_spec.listing = config.listing;
 
@@ -439,12 +448,12 @@ void App::showItem(const QString &text, bool place)
     const Price *p = priceOf(*item);
     const bool priceList = p && item->rarity != "Unique"_L1;
     m_itemInfo = {{u"title"_s, title}, {u"subtitle"_s, title == item->base ? item->itemClass : item->base}, {u"rarity"_s, item->rarity},
-                  {u"unknown"_s, item->unknownMods.join(u'\n')}, {u"searchable"_s, !priceList},
+                  {u"unknown"_s, item->unknownMods.join(u'\n')}, {u"searchable"_s, !priceList && !choosing},
                   {u"stack"_s, item->stack}};
     if (place) m_historyUnit.clear();
     if (priceList) { m_prices.loadHistory(item->base); m_prices.loadHistory(u"Divine Orb"_s); }
     updateItemPrice();
-    m_filters.reset(priceList ? QVector<Filter>() : m_spec.filters);
+    m_filters.reset(priceList || choosing ? QVector<Filter>() : m_spec.filters);
     m_modPairs = priceList ? QVector<ModPair>() : jewelPairs(m_spec);
     m_pairError.clear();
     m_api.requestQuotes(u"pair"_s, {}, 0); // those of the previous jewel
@@ -481,9 +490,29 @@ void App::showItem(const QString &text, bool place)
     if (!priceList) search();
 }
 
+QVariantList App::uniqueChoices() const
+{
+    if (m_uniques.size() < 2) return {};
+    QVector<std::pair<QString, const Price *>> all;
+    for (const QString &name : m_uniques) all.emplace_back(name, m_prices.findUnique(name, m_spec.item.base));
+    std::stable_sort(all.begin(), all.end(), [](const auto &a, const auto &b) { return (a.second ? a.second->div : -1) > (b.second ? b.second->div : -1); });
+    QVariantList out;
+    for (const auto &[name, price] : all) out << QVariantMap{{u"name"_s, name}, {u"price"_s, price ? m_prices.format(price->div) : QString()}, {u"on"_s, name == m_spec.item.name},
+                                                                       {u"picture"_s, m_prices.pictureOf(name, m_spec.item.base)}};
+    return out;
+}
+
+void App::chooseUnique(const QString &name)
+{
+    if (!m_priceVisible || !m_uniques.contains(name) || name == m_spec.item.name) return;
+    m_chosenUnique = name;
+    showItem(QString(m_itemText), false);
+}
+
 void App::search()
 {
     if (!m_priceVisible || !m_spec.searchable || m_league.isEmpty()) return;
+    if (m_uniques.size() > 1 && m_spec.item.name.isEmpty()) return; // first it has to be known which one it is
     m_spec.filters = m_filters.filters;
     m_spec.listing = config.listing;
     if (m_shownCorruption < 0) loadCheck();       // other rolls, other prices
@@ -543,19 +572,100 @@ void App::updatePairs()
 
 void App::loadCheck()
 {
-    const QString key = m_corruptions.isEmpty() ? u"-"_s : m_league + QString::fromUtf8(QJsonDocument(m_spec.toJson()).toJson(QJsonDocument::Compact)) + QString::number(m_corruptions.last().sockets);
+    const QString key = canIdentify() ? u"identify|"_s + m_league + u'|' + config.listing + u'|' + m_spec.item.name + u'|' + m_spec.item.base : m_corruptions.isEmpty() ? u"-"_s : m_league + QString::fromUtf8(QJsonDocument(m_spec.toJson()).toJson(QJsonDocument::Compact)) + QString::number(m_corruptions.last().sockets);
     if (key == m_checkKey) return;
     m_checkKey = key;
     m_api.cancelLook();
     m_checkError.clear();
+    if (canIdentify()) {
+        const auto known = m_identified.constFind(key);
+        m_checkStarted = known != m_identified.constEnd() && QDateTime::currentMSecsSinceEpoch() - known->at < 2 * 3600 * 1000LL;
+        m_identify = m_checkStarted ? known->check : IdentifyCheck();
+        updateSurvey();
+        return;
+    }
     const auto known = m_checked.constFind(key);
     m_checkStarted = known != m_checked.constEnd() && QDateTime::currentMSecsSinceEpoch() - known->at < 2 * 3600 * 1000LL;
     m_check = m_checkStarted ? known->check : CorruptionCheck();
     updateSurvey();
 }
 
+// ---------------------------------------------------------------- unidentified uniques: better left as they are?
+
+bool App::canIdentify() const
+{
+    const Item &i = m_spec.item;
+    return i.unidentified && !i.corrupted && !i.mirrored && i.rarity == "Unique"_L1 && !i.name.isEmpty();
+}
+
+void App::stepIdentify()
+{
+    updateIdentify();
+    if (m_identify.done()) { m_identified.insert(m_checkKey, {m_identify, QDateTime::currentMSecsSinceEpoch()}); return; }
+    m_api.look(m_identify.query(), 1, 0.8, [this](const QVector<TradeApi::Seen> &listings, int total, const QString &error) {
+        if (!error.isEmpty()) { m_checkError = error; updateIdentify(); return; }
+        m_identify.take(listings, total);
+        stepIdentify();
+    });
+}
+
+void App::updateIdentify()
+{
+    const double ex = m_prices.exaltedPerDiv() > 0 ? 1 / m_prices.exaltedPerDiv() : 0;
+    const bool done = m_checkStarted && m_identify.done();
+    QVariantList list;
+    auto row = [&](const QString &text, const IdentifyCheck::Market &m, const QString &note) {
+        const bool few = m.seen < IdentifyCheck::kEnough;
+        list << QVariantMap{{u"index"_s, -1}, {u"text"_s, text}, {u"known"_s, true}, {u"few"_s, few}, {u"best"_s, false}, {u"shown"_s, false},
+                            {u"price"_s, m.div > 0 ? u"~ "_s + m_prices.format(m.div) : QString()}, {u"note"_s, !m.seen ? u"none listed"_s : few ? u"only %1"_s.arg(m.seen) : note}};
+    };
+    if (m_checkStarted) {
+        if (m_identify.step() > 0) row(u"Unidentified"_s, m_identify.asItIs(), {});
+        if (m_identify.step() > 1) row(u"Identified, any roll"_s, m_identify.anyRoll(), {});
+        for (int i = 0; i < m_identify.step() - 2 && i < m_identify.rolls().size(); ++i) {
+            const auto &r = m_identify.rolls()[i];
+            row(r.text, r.market, u"%1% chance"_s.arg(qRound(r.chance * 100)));
+        }
+    }
+    QString headline, verdict;
+    if (done) {
+        const QString average = u"Identified, it is worth roughly %1 on average, judging by asking prices."_s.arg(m_prices.format(m_identify.identified()));
+        switch (m_identify.verdict(ex)) {
+        case IdentifyCheck::Identify:
+            headline = u"Identify it"_s;
+            verdict = m_identify.anyRoll().div >= m_identify.asItIs().div ? u"Even with a poor roll it sells for more."_s : average;
+            break;
+        case IdentifyCheck::Keep: headline = u"Keep it unidentified"_s; verdict = average; break;
+        case IdentifyCheck::Even: headline = u"No clear difference"_s; verdict = average; break;
+        case IdentifyCheck::Gamble:
+            headline = u"It's a gamble"_s;
+            verdict = u"Its modifiers are random, so there is no average to go by. Most are worth little, a few a lot."_s;
+            break;
+        case IdentifyCheck::Unknown: headline = u"Can't tell"_s; verdict = u"Too few are for sale to compare."_s; break;
+        }
+    }
+    m_survey = {{u"headline"_s, headline}, {u"verdict"_s, verdict}, {u"offer"_s, !m_checkStarted}, {u"rows"_s, list}, {u"button"_s, u"Identify it?"_s},
+                {u"hint"_s, u"or is it worth more as it is, up to %1 searches"_s.arg(IdentifyCheck().steps())},
+                {u"progress"_s, m_checkStarted && !done ? m_checkWait ? u"Trade site rate limit, continuing in %1s"_s.arg(m_checkWait) : u"Comparing prices, search %1 of up to %2…"_s.arg(m_identify.step() + 1).arg(m_identify.steps()) : QString()},
+                {u"error"_s, done ? QString() : m_checkError}};
+    emit surveyChanged();
+}
+
 void App::runSurvey()
 {
+    if (canIdentify()) {
+        if (m_league.isEmpty()) return;
+        if (!m_checkStarted) {
+            SearchSpec s = m_spec;
+            s.listing = config.listing;
+            for (Filter &f : s.filters) f.enabled = f.key == "base"_L1;
+            m_identify = IdentifyCheck(s.toJson(), [this](const QString &id) { return m_stats.betterOf(id); });
+        }
+        m_checkStarted = true;
+        m_checkError.clear();
+        stepIdentify();
+        return;
+    }
     if (m_corruptions.isEmpty()) { findPairs(); return; }
     if (m_league.isEmpty()) return;
     if (!m_checkStarted) m_check = CorruptionCheck(m_spec, m_corruptions);
@@ -770,6 +880,7 @@ void App::resetWindow(const QString &name)
 
 const Price *App::priceOf(const Item &item) const
 {
+    if (item.rarity == "Unique"_L1 && item.name.isEmpty()) return nullptr;
     return item.rarity == "Unique"_L1 ? m_prices.findUnique(item.name, item.base) : m_prices.find(item.base);
 }
 

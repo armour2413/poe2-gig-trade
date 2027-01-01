@@ -634,6 +634,120 @@ private slots:
         QFile::remove(Config::path());
         QStandardPaths::setTestModeEnabled(false);
     }
+    void identify()
+    {
+        using Mod = TradeApi::SeenMod;
+        IdentifyCheck::Roll r;
+        QVERIFY(IdentifyCheck::goodRoll(Mod{u"m"_s, u"19% increased Mana Regeneration Rate"_s, {{15, 30}}}, 1, &r));
+        QCOMPARE(r.bound, 27.);
+        QCOMPARE(r.chance, 0.25);                 // 27 to 30 of 15 to 30
+        QCOMPARE(r.text, u"27-30% increased Mana Regeneration Rate"_s);
+        QVERIFY(IdentifyCheck::goodRoll(Mod{u"m"_s, u"71% reduced Duration"_s, {{-75, -60}}}, 1, &r));
+        QCOMPARE(r.bound, -63.);
+        QCOMPARE(r.text, u"60-63% reduced Duration"_s);
+        QVERIFY(IdentifyCheck::goodRoll(Mod{u"m"_s, u"71% reduced Cost"_s, {{-75, -60}}}, -1, &r));
+        QVERIFY(r.bound == -72 && !r.least);
+        QVERIFY(IdentifyCheck::goodRoll(Mod{u"m"_s, u"Has 1 Charm Slot"_s, {{1, 2}}}, 1, &r));
+        QVERIFY(r.bound == 2 && r.chance == 0.5 && r.text == "Has 2 Charm Slot"_L1);
+        QVERIFY(IdentifyCheck::goodRoll(Mod{u"m"_s, u"Adds 5 to 9 Damage"_s, {{1, 10}, {11, 20}}}, 1, &r));
+        QVERIFY(r.bound > 10.5 && r.chance >= 0.2 && r.chance < 0.3); // of the average
+        QVERIFY(!IdentifyCheck::goodRoll(Mod{u"m"_s, u"Fixed 5"_s, {{5, 5}}}, 1, &r));
+        QVERIFY(!IdentifyCheck::goodRoll(Mod{u"m"_s, u"Unknown 5"_s, {{1, 5}}}, 0, &r));
+
+        const Mod life{u"explicit.life"_s, u"12 to Life"_s, {{1, 20}}}, mana{u"explicit.mana"_s, u"3 to Mana"_s, {{1, 20}}};
+        auto market = [](double div, int n, const QVector<Mod> &mods) { QVector<TradeApi::Seen> v; for (int i = 0; i < n; ++i) v << TradeApi::Seen{QString::number(i), div, {}, mods}; return v; };
+        // What it goes for unidentified, identified, with good life, with good mana.
+        auto run = [&](double as, double any, double goodLife, double goodMana, int n = 10) {
+            IdentifyCheck c(QJsonObject{{"query"_L1, QJsonObject{{"name"_L1, u"X"_s}}}}, [](const QString &) { return 1; });
+            for (int guard = 0; !c.done() && guard < 20; ++guard) {
+                const QJsonObject q = c.query()["query"_L1].toObject();
+                const bool whole = q["filters"_L1]["misc_filters"_L1]["filters"_L1]["identified"_L1]["option"_L1].toString() == "true"_L1;
+                const QString id = q["stats"_L1].toArray()[0]["filters"_L1].toArray().at(0)["id"_L1].toString();
+                c.take(market(!whole ? as : id == life.id ? goodLife : id == mana.id ? goodMana : any, whole ? 10 : n, whole ? QVector<Mod>{life, mana} : QVector<Mod>{}), n);
+            }
+            return c;
+        };
+        QCOMPARE(run(10, 5, 5, 5).verdict(0.01), IdentifyCheck::Keep);
+        QCOMPARE(run(10, 5, 50, 5).identified(), 14.); // one in five is worth 45 more
+        QCOMPARE(run(10, 5, 50, 5).verdict(0.01), IdentifyCheck::Identify);
+        QCOMPARE(run(10, 5, 30, 5).verdict(0.01), IdentifyCheck::Even);
+        QCOMPARE(run(10, 5, 50, 5).verdict(20), IdentifyCheck::Even); // not worth the trouble
+        QCOMPARE(run(5, 10, 0, 0).verdict(0.01), IdentifyCheck::Identify);
+        QCOMPARE(run(5, 10, 0, 0).step(), 2);     // and nothing more to search for
+        QCOMPARE(run(10, 5, 50, 5, 2).verdict(0.01), IdentifyCheck::Unknown);
+        IdentifyCheck c(QJsonObject(), [](const QString &) { return 1; });
+        c.take(market(10, 10, {}), 10);
+        c.take(market(5, 5, {life}) + market(5, 5, {mana}), 10);
+        QVERIFY(c.done() && c.random());
+        QCOMPARE(c.verdict(0.01), IdentifyCheck::Gamble);
+    }
+    void pictures()
+    {
+        PriceDb db(nullptr);
+        db.loadFile(QByteArray(R"({"lines":[{"name":"A","baseType":"Ruby","primaryValue":1,"icon":"@web.poecdn.com/r.png"},{"name":"A","baseType":"Emerald","primaryValue":1,"icon":"@web.poecdn.com/e.png"},{"name":"B","baseType":"Ring","primaryValue":0,"icon":"@web.poecdn.com/b.png"},{"name":"C","baseType":"Ring","primaryValue":1,"icon":"@example.com/c.png"}]})").replace("@", "https:/" "/"), u"UniqueJewels"_s);
+        QCOMPARE(db.pictureOf(u"A"_s, u"Emerald"_s), u"https://web.poecdn.com/e.png"_s);
+        QCOMPARE(db.pictureOf(u"A"_s, u"Runemastered Ruby"_s), u"https://web.poecdn.com/r.png"_s);
+        QCOMPARE(db.pictureOf(u"B"_s, u"Ring"_s), u"https://web.poecdn.com/b.png"_s); // has no price
+        QVERIFY(db.pictureOf(u"C"_s, u"Ring"_s).isEmpty());
+        QCOMPARE(db.uniquesOn(u"Ring"_s), QStringList{u"C"_s});
+        // A patch: one looks different, one is new. What the update doesn't mention stays.
+        db.loadFile(QByteArray(R"({"lines":[{"name":"A","baseType":"Ruby","primaryValue":1,"icon":"@web.poecdn.com/new.png"},{"name":"D","baseType":"Ring","primaryValue":1,"icon":"@web.poecdn.com/d.png"}]})").replace("@", "https:/" "/"), u"UniqueJewels"_s);
+        QCOMPARE(db.pictureOf(u"A"_s, u"Ruby"_s), u"https://web.poecdn.com/new.png"_s);
+        QCOMPARE(db.pictureOf(u"A"_s, u"Emerald"_s), u"https://web.poecdn.com/e.png"_s);
+        QCOMPARE(db.pictureOf(u"D"_s, u"Ring"_s), u"https://web.poecdn.com/d.png"_s);
+        QStringList rings = db.uniquesOn(u"Ring"_s);
+        rings.sort();
+        QCOMPARE(rings, QStringList({u"C"_s, u"D"_s}));
+    }
+    void unidentifiedUnique()
+    {
+        ItemCatalog c;
+        c.load(R"({"result":[{"id":"accessory","entries":[{"type":"Utility Belt"},{"type":"Utility Belt","name":"Mageblood"},{"type":"Utility Belt","name":"Ingenuity"},{"type":"Utility Belt","name":"Mageblood"}]}]})", "{}");
+        QCOMPARE(c.uniquesOn(u"Utility Belt"_s), QStringList({u"Ingenuity"_s, u"Mageblood"_s}));
+        QVERIFY(c.uniquesOn(u"Nothing"_s).isEmpty());
+        auto item = ItemParser(stats, c).parse(u"Item Class: Belts\nRarity: Unique\nSuperior Utility Belt\n--------\nItem Level: 80\n--------\nUnidentified\n"_s);
+        QVERIFY(item && item->unidentified && item->name.isEmpty());
+        QCOMPARE(item->base, u"Utility Belt"_s);
+        QVERIFY(!buildSearch(*item, 10).toJson()["query"].toObject().contains("name"_L1));
+        item->name = u"Mageblood"_s;
+        const QJsonObject q = buildSearch(*item, 10).toJson()["query"].toObject();
+        QCOMPARE(q["name"].toString(), u"Mageblood"_s);
+        QCOMPARE(q["type"].toString(), u"Utility Belt"_s);
+        QCOMPARE(q["filters"]["misc_filters"]["filters"]["identified"]["option"].toString(), u"false"_s);
+    }
+    void tabletUses_data()
+    {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<double>("uses");
+        QTest::addColumn<int>("others"); // further modifiers that are ticked
+        const QString tail = u"--------\nCan be used in a personal Map Device to add modifiers to a Map.\n"_s;
+        QTest::newRow("normal") << u"Item Class: Tablet\nRarity: Normal\nTemple Tablet\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nAdds Vaal Beacons to a Map\n10 uses remaining\n"_s + tail << 10.0 << 0;
+        QTest::newRow("magic, used") << u"Item Class: Tablet\nRarity: Magic\nTreasurer's Expedition Tablet\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nAdds a Kalguuran Expedition to a Map\n6 uses remaining\n--------\n{ Prefix Modifier \"Treasurer's\" (Tier: 1) }\nMap contains 3(2-3) additional Rare Chests\n"_s + tail << 6.0 << 1;
+        QTest::newRow("last use") << u"Item Class: Tablet\nRarity: Normal\nOverseer Tablet\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nEmpowers the Map Boss of a Map\n1 use remaining\n"_s + tail << 1.0 << 0;
+        QTest::newRow("unique") << u"Item Class: Tablet\nRarity: Unique\nFreedom of Faith\nRitual Tablet\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nAdds Ritual Altars to a Map\n5 uses remaining\n--------\n{ Unique Modifier }\nFavours at Ritual Altars in Area costs 15(10-15)% increased Tribute\n{ Unique Modifier }\nCan Reroll Favours at Ritual Altars in your Maps twice as many times\n"_s + tail << 5.0 << 1;
+        QTest::newRow("plain copy") << u"Item Class: Tablet\nRarity: Normal\nAbyss Tablet\n--------\nItem Level: 80\n--------\nAdds Abysses to a Map\n10 uses remaining (implicit)\n"_s + tail << 10.0 << 0;
+    }
+    void tabletUses()
+    {
+        QFETCH(QString, text);
+        QFETCH(double, uses);
+        QFETCH(int, others);
+        const auto item = ItemParser(stats, catalog).parse(text);
+        QVERIFY(item);
+        const SearchSpec spec = buildSearch(*item, 10);
+        int found = 0, more = 0;
+        for (const Filter &f : spec.filters) {
+            if (f.kind != Filter::StatFilter) continue;
+            if (f.label.contains("remaining"_L1)) {
+                ++found;
+                QVERIFY(f.enabled && f.isMin);
+                QCOMPARE(f.value, uses);
+                QCOMPARE(f.bound, uses);
+            } else if (f.enabled) ++more;
+        }
+        QCOMPARE(found, 1);
+        QCOMPARE(more, others);
+    }
     void windowsStayWhereTheyAre()
     {
         QStandardPaths::setTestModeEnabled(true);

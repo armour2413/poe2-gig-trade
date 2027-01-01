@@ -100,7 +100,8 @@ saved to `~/.config/poe2-gig-trade/config.json`. If you edit that file by hand, 
   background, so price checks keep priority, and are remembered for two hours. "Skill: X" without a level shows "under"
   the level 20 price.
 - **poe.ninja**: currency, runes, uncut gems and other stackables, all other expedition rewards, and a reference price for
-  uniques. Refreshed every 30 minutes. The trade site's bulk exchange requires a login, so it isn't used.
+  uniques. Refreshed every 30 minutes. The pictures of unidentified uniques come from the game's image server
+  (`web.poecdn.com`) and are kept in `~/.cache/poe2-gig-trade/pictures`. The trade site's bulk exchange requires a login, so it isn't used.
 
 ## Bases
 
@@ -122,6 +123,14 @@ copies with the modifiers ticked above, and groups corrupted listings by what th
 searches rather than one per corruption. "from" is a low asking price (the second cheapest of three sellers), not what
 copies sold for. "only 2" means too few sellers to trust it. Click a corruption to see its listings, click it again to go
 back. Results are remembered for two hours. The list doesn't say how likely a corruption is: the game doesn't publish that.
+
+## Unidentified uniques
+
+If an unidentified unique can be one of several, choose which one it is by its picture. **Identify it?** then compares what
+it goes for unidentified, identified with any roll, and with a good roll of each modifier (the best fifth or so), weighed
+by how likely that is. This takes up to 8 searches, and is remembered for two hours. It is a rough estimate: it uses asking
+prices, assumes every roll is equally likely, and doesn't know which rolls matter only together. For uniques with random
+modifiers, such as Heart of the Well, there is no average, so it says that it's a gamble.
 
 ## Price history and convert hints
 
