@@ -25,7 +25,9 @@ cursor. The string stays in the clipboard. They are kept in `~/.config/poe2-gig-
 
 ## Install
 
-**AppImage:** download one file, make it executable, run it. It needs a 64-bit Linux with glibc 2.36 or newer (Debian 12,
+**AppImage:** download
+[poe2-gig-trade-x86_64.AppImage](https://github.com/armour2413/poe2-gig-trade/releases/latest/download/poe2-gig-trade-x86_64.AppImage),
+make it executable, run it. It is rebuilt after every change. It needs a 64-bit Linux with glibc 2.36 or newer (Debian 12,
 Ubuntu 23.04, Fedora 37, SteamOS 3.5 or later, and any current rolling distribution).
 
     chmod +x poe2-gig-trade-x86_64.AppImage

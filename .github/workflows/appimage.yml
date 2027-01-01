@@ -1,0 +1,57 @@
+# Builds the AppImage and runs the tests. A push to main also replaces the file in the "latest" release.
+name: AppImage
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only the newest push matters; an older one must not be published after it.
+concurrency:
+  group: appimage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./packaging/build-appimage.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: appimage
+          path: dist/poe2-gig-trade-x86_64.AppImage
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: appimage
+      - name: Publish
+        run: |
+          file=poe2-gig-trade-x86_64.AppImage
+          chmod +x "$file"
+          notes="Built automatically from $GITHUB_SHA on $(date -u +%F).
+
+          Download the AppImage, make it executable (\`chmod +x $file\`) and run it."
+          if gh release view latest >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release upload latest "$file" --clobber
+            gh release edit latest --notes "$notes"
+          else
+            gh release create latest "$file" --target "$GITHUB_SHA" --title "Latest build" --notes "$notes"
+          fi
