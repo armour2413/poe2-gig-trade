@@ -634,6 +634,42 @@ private slots:
         QFile::remove(Config::path());
         QStandardPaths::setTestModeEnabled(false);
     }
+    void windowsStayWhereTheyAre()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QFile::remove(Config::path());
+        const QRect screen = QGuiApplication::primaryScreen()->geometry();
+        {
+            Config c;
+            c.places[u"strings"_s] = {0.25, 0.5};
+            c.places[u"settings"_s] = {1, 1};
+            c.save();
+        }
+        App app;
+        app.config.load();
+        app.openStrings();
+        app.setWindowHeight(u"strings"_s, 100);
+        const QPoint put(screen.left() + int(std::lround(0.25 * (screen.width() - app.stringsArea().width()))), screen.top() + int(std::lround(0.5 * screen.height())));
+        QCOMPARE(app.stringsArea().topLeft(), put);
+        // One that grows moves up to stay inside, and returns when it shrinks.
+        app.setWindowHeight(u"strings"_s, screen.height() - 10);
+        QCOMPARE(app.stringsArea().top(), screen.top() + 10);
+        app.setWindowHeight(u"strings"_s, 100);
+        QCOMPARE(app.stringsArea().topLeft(), put);
+        app.moveWindow(u"strings"_s, {-5000, 99999});
+        QCOMPARE(app.stringsArea().topLeft(), QPoint(screen.left(), screen.bottom() + 1 - 100));
+        app.resetWindow(u"strings"_s);
+        QCOMPARE(app.stringsArea().center().x() / 2, screen.center().x() / 2);
+        app.openSettings();
+        app.setWindowHeight(u"settings"_s, 200);
+        QCOMPARE(app.settingsArea().right(), screen.right());
+        QCOMPARE(app.settingsArea().top(), screen.bottom() + 1 - 200);
+        Config c;
+        c.load();
+        QVERIFY(!c.places.contains(u"strings"_s) && c.places.contains(u"settings"_s));
+        QFile::remove(Config::path());
+        QStandardPaths::setTestModeEnabled(false);
+    }
     void hotkeyNames()
     {
         QCOMPARE(GameLink::label(u"Ctrl+Prior"_s), u"Ctrl+Page Up"_s);

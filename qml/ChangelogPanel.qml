@@ -6,13 +6,14 @@ Window {
     id: win
     flags: Qt.FramelessWindowHint | Qt.BypassWindowManagerHint | Qt.WindowStaysOnTopHint | Qt.Tool
     color: "transparent"
+    readonly property int room: app.changelogArea.height   // on its own, as moving the window must not touch its height
     visible: app.changelogVisible
     x: app.changelogArea.x
     y: app.changelogArea.y
     width: Math.max(1, app.changelogArea.width)
     height: Math.max(1, body.implicitHeight + body.pad)
-    onHeightChanged: app.setChangelogHeight(height)
-    onVisibleChanged: if (visible) { raise(); flick.contentY = 0; app.setChangelogHeight(height) }
+    onHeightChanged: app.setWindowHeight("changelog", height)
+    onVisibleChanged: if (visible) { raise(); flick.contentY = 0; app.setWindowHeight("changelog", height) }
 
     Frame { anchors.fill: parent }
 
@@ -24,6 +25,7 @@ Window {
         spacing: Theme.px(10)
 
         Header {
+            window: "changelog"
             x: -body.pad + Theme.px(3); width: body.width + 2 * (body.pad - Theme.px(3))
             title: "What's new"
             subtitle: "Version " + app.version
@@ -34,7 +36,7 @@ Window {
         Flickable {
             id: flick
             width: parent.width
-            height: Math.min(contentHeight, app.changelogArea.height - Theme.px(120))
+            height: Math.min(contentHeight, win.room - Theme.px(120))
             contentHeight: entries.height
             clip: true
             boundsBehavior: Flickable.StopAtBounds

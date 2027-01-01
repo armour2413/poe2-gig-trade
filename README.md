@@ -26,6 +26,11 @@ cursor. The string stays in the clipboard.
 Strings can be in any number of groups, such as Maps or Items: type the names when you edit one. The buttons above the list
 show one group at a time, and a new string starts out in the group that is open. The strings are kept in `~/.config/poe2-gig-trade/strings.json`.
 
+### Moving windows
+
+Drag a window by its title. Each one remembers its place, relative to the size of the game. Double-click the title to put
+it back to where it opens by itself; the price panel then sits beside your stash or inventory again.
+
 ## Install
 
 **AppImage:** download

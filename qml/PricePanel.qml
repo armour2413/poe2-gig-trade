@@ -5,13 +5,14 @@ Window {
     id: win
     flags: Qt.FramelessWindowHint | Qt.BypassWindowManagerHint | Qt.WindowStaysOnTopHint | Qt.Tool
     color: "transparent"
+    readonly property int room: app.panel.height   // on its own, as moving the window must not touch its height
     visible: app.priceVisible && !app.settingsVisible
     x: app.panel.x
     y: app.panel.y
     width: Math.max(1, app.panel.width)
-    height: Math.max(1, Math.min(app.panel.height, body.implicitHeight + body.pad))
-    onHeightChanged: app.setPanelHeight(height)
-    onVisibleChanged: if (visible) { raise(); app.setPanelHeight(height) }
+    height: Math.max(1, Math.min(win.room, body.implicitHeight + body.pad))
+    onHeightChanged: app.setWindowHeight("price", height)
+    onVisibleChanged: if (visible) { raise(); app.setWindowHeight("price", height) }
 
     Frame { anchors.fill: parent }
 
@@ -23,6 +24,7 @@ Window {
         spacing: Theme.px(8)
 
         Header {
+            window: "price"
             x: -body.pad + edge; width: body.width + 2 * (body.pad - edge)
             readonly property int edge: Theme.px(3)
             title: app.item.title ?? ""

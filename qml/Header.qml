@@ -6,6 +6,7 @@ Item {
     property string subtitle
     property color tint: Theme.heading
     property bool gear: false
+    property string window          // which one it moves, see App::grabWindow
     signal closed()
     height: Theme.px(subtitle !== "" ? 54 : 38)
     Rectangle {
@@ -18,6 +19,14 @@ Item {
         }
     }
     Rule { anchors.bottom: parent.bottom }
+    MouseArea {
+        anchors.fill: parent
+        cursorShape: Qt.SizeAllCursor
+        onPressed: app.grabWindow(header.window)
+        onReleased: app.dropWindow()
+        onCanceled: app.dropWindow()
+        onDoubleClicked: app.resetWindow(header.window)
+    }
     Column {
         anchors.centerIn: parent
         width: parent.width - Theme.px(header.gear ? 116 : 64)

@@ -6,13 +6,14 @@ Window {
     id: win
     flags: Qt.FramelessWindowHint | Qt.BypassWindowManagerHint | Qt.WindowStaysOnTopHint | Qt.Tool
     color: "transparent"
+    readonly property int room: app.stringsArea.height   // on its own, as moving the window must not touch its height
     visible: app.stringsVisible
     x: app.stringsArea.x
     y: app.stringsArea.y
     width: Math.max(1, app.stringsArea.width)
     height: Math.max(1, body.implicitHeight + body.pad)
-    onHeightChanged: app.setStringsHeight(height)
-    onVisibleChanged: if (visible) { raise(); app.setStringsHeight(height) } else done()
+    onHeightChanged: app.setWindowHeight("strings", height)
+    onVisibleChanged: if (visible) { raise(); app.setWindowHeight("strings", height) } else done()
 
     property bool editing: false
     property int row: -1                // the one being edited, -1 for a new one
@@ -68,6 +69,7 @@ Window {
         spacing: Theme.px(10)
 
         Header {
+            window: "strings"
             x: -body.pad + Theme.px(3); width: body.width + 2 * (body.pad - Theme.px(3))
             title: !win.editing ? "Saved strings" : win.row < 0 ? "New string" : "Edit string"
             tint: Theme.gold
@@ -89,7 +91,7 @@ Window {
             id: list
             visible: !win.editing && count > 0
             width: parent.width
-            height: Math.min(contentHeight, app.stringsArea.height - Theme.px(150) - (groupBar.visible ? groupBar.height : 0))
+            height: Math.min(contentHeight, win.room - Theme.px(150) - (groupBar.visible ? groupBar.height : 0))
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             spacing: Theme.px(5)

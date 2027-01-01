@@ -9,8 +9,18 @@
 #include "updater.h"
 #include <QAbstractListModel>
 #include <QElapsedTimer>
+#include <QHash>
+#include <QPointF>
 #include <QRect>
 #include <memory>
+
+// Where one of the windows is.
+struct Place {
+    QRect area;                  // its position and the most room it may take
+    int height = 0;              // what it takes
+    QPoint wanted, automatic;    // before it is kept inside the game; where it goes unless it was moved
+    bool has(QPoint p) const { return QRect(area.topLeft(), QSize(area.width(), height)).contains(p); }
+};
 
 struct Config {
     QString league = QStringLiteral("auto");
@@ -20,6 +30,7 @@ struct Config {
     QString windowTitle = QStringLiteral("Path of Exile 2");
     bool autoUpdate = true;
     QString stringsGroup;                        // the group of saved strings that was open last; empty for all
+    QHash<QString, QPointF> places;              // windows that were moved: 0 to 1, as a share of the game's size
     QString seenVersion;                         // whose changelog was shown
     double range = 10;
     bool alerts = true;                          // tell when converting currency looks worthwhile
@@ -55,7 +66,7 @@ signals:
 class App : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool priceVisible READ priceVisible NOTIFY changed)
-    Q_PROPERTY(QRect panel READ panel NOTIFY changed)
+    Q_PROPERTY(QRect panel READ panel NOTIFY placesChanged)
     Q_PROPERTY(double uiScale READ uiScale NOTIFY changed)
     Q_PROPERTY(QVariantMap item READ item NOTIFY changed)
     Q_PROPERTY(QAbstractItemModel *filters READ filters CONSTANT)
@@ -68,7 +79,7 @@ class App : public QObject {
     Q_PROPERTY(QString league READ league NOTIFY changed)
     Q_PROPERTY(QString listingType READ listingType NOTIFY changed)
     Q_PROPERTY(bool settingsVisible READ settingsVisible NOTIFY changed)
-    Q_PROPERTY(QRect settingsArea READ settingsArea NOTIFY changed)
+    Q_PROPERTY(QRect settingsArea READ settingsArea NOTIFY placesChanged)
     Q_PROPERTY(QStringList leagues READ leagues NOTIFY leaguesChanged)
     Q_PROPERTY(QString currency READ currency NOTIFY changed)
     Q_PROPERTY(double searchRange READ searchRange NOTIFY changed)
@@ -81,10 +92,10 @@ class App : public QObject {
     Q_PROPERTY(QString updateNote READ updateNote NOTIFY changed)
     Q_PROPERTY(QVariantList changelog READ changelog CONSTANT)
     Q_PROPERTY(bool changelogVisible READ changelogVisible NOTIFY changelogChanged)
-    Q_PROPERTY(QRect changelogArea READ changelogArea NOTIFY changelogChanged)
+    Q_PROPERTY(QRect changelogArea READ changelogArea NOTIFY placesChanged)
     Q_PROPERTY(int newEntries READ newEntries NOTIFY changelogChanged)
     Q_PROPERTY(bool stringsVisible READ stringsVisible NOTIFY stringsChanged)
-    Q_PROPERTY(QRect stringsArea READ stringsArea NOTIFY stringsChanged)
+    Q_PROPERTY(QRect stringsArea READ stringsArea NOTIFY placesChanged)
     Q_PROPERTY(QVariantList strings READ strings NOTIFY stringsEdited)
     Q_PROPERTY(QStringList stringGroups READ stringGroups NOTIFY stringsEdited)
     Q_PROPERTY(QString stringGroup READ stringGroup NOTIFY stringsEdited)
@@ -101,7 +112,7 @@ public:
     bool start(QString *error);
 
     bool priceVisible() const { return m_priceVisible; }
-    QRect panel() const { return m_panel; }
+    QRect panel() const { return m_price.area; }
     double uiScale() const { return m_scale; }
     QVariantMap item() const { return m_itemInfo; }
     QAbstractItemModel *filters() { return &m_filters; }
@@ -123,7 +134,7 @@ public:
     void setLeague(const QString &league);
 
     bool settingsVisible() const { return m_settingsVisible; }
-    QRect settingsArea() const { return m_settingsArea; }
+    QRect settingsArea() const { return m_settings.area; }
     QString currency() const { return config.currency; }
     double searchRange() const { return config.range; }
     bool alerts() const { return config.alerts; }
@@ -131,7 +142,6 @@ public:
     QString settingsNote() const { return m_settingsNote; }
     Q_INVOKABLE void openSettings();
     Q_INVOKABLE void closeSettings();            // back to the price check, if there was one
-    Q_INVOKABLE void setSettingsHeight(int h) { m_settingsHeight = h; }
     Q_INVOKABLE void selectLeague(const QString &league);
     Q_INVOKABLE void selectCurrency(const QString &currency);
     Q_INVOKABLE void selectListing(const QString &listing);
@@ -147,22 +157,20 @@ public:
     Q_INVOKABLE void setAutoUpdate(bool on);
     QVariantList changelog() const { return m_changelog; }
     bool changelogVisible() const { return m_changelogVisible; }
-    QRect changelogArea() const { return m_changelogArea; }
+    QRect changelogArea() const { return m_news.area; }
     int newEntries() const { return m_newEntries; } // how many at the top came since the last version that ran
     bool hasNews() const { return config.seenVersion != version(); }
     Q_INVOKABLE void openChangelog();
     Q_INVOKABLE void closeChangelog(bool read = true);
-    Q_INVOKABLE void setChangelogHeight(int h) { m_changelogHeight = h; }
 
     bool stringsVisible() const { return m_stringsVisible; }
-    QRect stringsArea() const { return m_stringsArea; }
+    QRect stringsArea() const { return m_saved.area; }
     QVariantList strings() const;
     QStringList stringGroups() const { return m_strings.groups(); }
     QString stringGroup() const { return stringGroups().contains(config.stringsGroup) ? config.stringsGroup : QString(); }
     Q_INVOKABLE void showStringGroup(const QString &group);
     Q_INVOKABLE void openStrings();
     Q_INVOKABLE void closeStrings();
-    Q_INVOKABLE void setStringsHeight(int h) { m_stringsHeight = h; }
     Q_INVOKABLE void setStringsEditing(bool on) { m_stringsEditing = on; }
     Q_INVOKABLE bool saveString(int index, const QString &name, const QString &text, const QString &groups); // -1: a new one
     Q_INVOKABLE bool removeString(int index);
@@ -177,7 +185,13 @@ public:
     Q_INVOKABLE void showSurveyRow(int index);   // search for one of them, at this item's rolls
     Q_INVOKABLE void wantKeyboard(QObject *window);
     Q_INVOKABLE void releaseKeyboard();
-    Q_INVOKABLE void setPanelHeight(int h) { m_panelHeight = h; }
+    // The windows by name: price, settings, strings, changelog.
+    Q_INVOKABLE void setWindowHeight(const QString &name, int h);
+    Q_INVOKABLE void grabWindow(const QString &name);    // the title was pressed
+    void dragWindow();                                   // the mouse moved since
+    Q_INVOKABLE void dropWindow();
+    Q_INVOKABLE void resetWindow(const QString &name);   // back to where it goes by itself
+    void moveWindow(const QString &name, QPoint topLeft);
 
     // Entry points shared by the hotkeys and the command line.
     void showItem(const QString &text, bool place = true);
@@ -198,6 +212,7 @@ signals:
     void rewardsChanged();
     void welcomeChanged();
     void stringsChanged();
+    void placesChanged();
     void changelogChanged();
     void restartWanted();                        // an update is in place and nobody is using the app
     void stringsEdited();
@@ -220,6 +235,9 @@ private:
     void updateSurvey() { if (m_corruptions.isEmpty()) updatePairs(); else updateCorruptions(); }
     void updateListings();
     void placeScale(const QRect &game);
+    Place *place(const QString &name);
+    void putWindow(const QString &name, const QRect &automatic, const QRect &game);
+    void keepInside(Place &p);
     void pasteWhenReady(bool search, int tries);
     QString bindHotkeys();                       // returns a problem to show, or nothing
     const Price *priceOf(const Item &item) const;
@@ -263,29 +281,30 @@ private:
     QElapsedTimer m_clock;
     QString m_league, m_status, m_summary, m_rewardNote;
     QString m_itemText, m_settingsNote, m_historyUnit;
-    QRect m_settingsArea, m_gameArea;
+    Place m_price, m_settings, m_saved, m_news;
+    QRect m_bounds;                              // the game, when a window was last placed
+    QString m_dragged;
+    QPoint m_dragFrom, m_dragOffset;
+    bool m_dragMoved = false;
+    QTimer m_drag;                               // follows the mouse: not every move of a fast one is reported
+    QRect m_gameArea;
     bool m_welcomed = false;
     QVariantList m_changelog = Changelog::bundled();
     Updater m_updater{&m_nam, version()};
     QTimer m_restart;
-    QRect m_changelogArea;
-    int m_changelogHeight = 0, m_newEntries = 0;
+    int m_newEntries = 0;
     bool m_changelogVisible = false, m_changelogNews = false; // it opened by itself
     QElapsedTimer m_changelogShown;
     SavedStrings m_strings;
-    QRect m_stringsArea;
-    int m_stringsHeight = 0;
     bool m_stringsVisible = false, m_stringsEditing = false;
-    int m_settingsHeight = 0;
     bool m_settingsVisible = false, m_rebuild = false, m_research = false;
     QVariantMap m_itemInfo;
     QVariantList m_listings, m_rewards;
-    QRect m_panel, m_rewardArea;
+    QRect m_rewardArea;
     QImage m_rewardImage;           // what the labels were read from, to notice when it changes
     QVector<QRect> m_rewardRects;
     QVector<RewardRow> m_rewardRows;
     double m_rewardScale = 1;
     double m_scale = 1;
-    int m_panelHeight = 0;
     bool m_priceVisible = false, m_rewardsVisible = false, m_busy = false, m_waitingCopy = false, m_scanning = false, m_keyboard = false;
 };

@@ -7,6 +7,8 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QCursor>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QMimeData>
 #include <QPointer>
@@ -45,6 +47,10 @@ void Config::load()
     seenVersion = o["seenVersion"].toString(seenVersion);
     windowTitle = o["windowTitle"].toString(windowTitle);
     stringsGroup = o["stringsGroup"].toString(stringsGroup);
+    places.clear();
+    const QJsonObject moved = o["windowPositions"].toObject();
+    for (auto it = moved.begin(); it != moved.end(); ++it)
+        if (const QJsonArray at = it->toArray(); at.size() == 2) places[it.key()] = {std::clamp(at[0].toDouble(), 0.0, 1.0), std::clamp(at[1].toDouble(), 0.0, 1.0)};
     autoUpdate = o["autoUpdate"].toBool(autoUpdate);
     alerts = o["convertAlerts"].toBool(alerts);
     range = std::clamp(o["searchRangePercent"].toDouble(range), 0.0, 50.0);
@@ -53,10 +59,12 @@ void Config::load()
 void Config::save() const
 {
     QDir().mkpath(QFileInfo(path()).path());
+    QJsonObject moved;
+    for (auto it = places.begin(); it != places.end(); ++it) moved[it.key()] = QJsonArray{it->x(), it->y()};
     QSaveFile f(path());
     if (!f.open(QIODevice::WriteOnly)) { qWarning("cannot write %s", qPrintable(path())); return; }
     f.write(QJsonDocument(QJsonObject{{"league"_L1, league}, {"priceKey"_L1, priceKey}, {"expeditionKey"_L1, expeditionKey}, {"settingsKey"_L1, settingsKey}, {"stringsKey"_L1, stringsKey}, {"listing"_L1, listing}, {"currency"_L1, currency},
-                                      {"windowTitle"_L1, windowTitle}, {"seenVersion"_L1, seenVersion}, {"searchRangePercent"_L1, range}, {"convertAlerts"_L1, alerts}, {"autoUpdate"_L1, autoUpdate}, {"stringsGroup"_L1, stringsGroup}}).toJson());
+                                      {"windowTitle"_L1, windowTitle}, {"seenVersion"_L1, seenVersion}, {"searchRangePercent"_L1, range}, {"convertAlerts"_L1, alerts}, {"autoUpdate"_L1, autoUpdate}, {"stringsGroup"_L1, stringsGroup}, {"windowPositions"_L1, moved}}).toJson());
     f.commit();
 }
 
@@ -185,6 +193,8 @@ App::App(QObject *parent) : QObject(parent), m_data(&m_nam), m_prices(&m_nam), m
     m_copyPoll.setInterval(15);
     connect(&m_copyPoll, &QTimer::timeout, this, &App::onClipboard);
     m_debounce.setSingleShot(true);
+    m_drag.setInterval(8);
+    connect(&m_drag, &QTimer::timeout, this, &App::dragWindow);
     m_rescan.setSingleShot(true);
     connect(&m_data, &TradeData::changed, this, &App::applyData);
     connect(&m_data, &TradeData::failed, this, [this](const QString &e) { if (m_catalog.bases.isEmpty()) emit notify(u"Could not load trade data: "_s + e); });
@@ -285,15 +295,16 @@ bool App::start(QString *error)
     connect(m_game.get(), &GameLink::copySent, this, [this] { if (m_waitingCopy) m_copyTimeout.start(900); });
     connect(m_game.get(), &GameLink::escapePressed, this, [this] { closeChangelog(); closeAll(); });
     connect(m_game.get(), &GameLink::clicked, this, [this](QPoint p) {
+        if (!m_dragged.isEmpty()) return; // the window only lags behind the mouse
         // News stays until it is closed: in the middle of a fight the next click would take it away unread.
-        if (m_changelogVisible && !m_changelogNews && !QRect(m_changelogArea.topLeft(), QSize(m_changelogArea.width(), m_changelogHeight)).contains(p)) closeChangelog();
+        if (m_changelogVisible && !m_changelogNews && !m_news.has(p)) closeChangelog();
         // While a string is being edited a click elsewhere, say to copy a regex from the browser, must not lose it.
-        if (m_stringsVisible && !m_stringsEditing && !QRect(m_stringsArea.topLeft(), QSize(m_stringsArea.width(), m_stringsHeight)).contains(p)) closeStrings();
+        if (m_stringsVisible && !m_stringsEditing && !m_saved.has(p)) closeStrings();
         if (m_settingsVisible) {
-            if (!QRect(m_settingsArea.topLeft(), QSize(m_settingsArea.width(), m_settingsHeight)).contains(p)) { closeSettings(); closePanel(); }
+            if (!m_settings.has(p)) { closeSettings(); closePanel(); }
             return;
         }
-        if (m_priceVisible && !QRect(m_panel.topLeft(), QSize(m_panel.width(), m_panelHeight)).contains(p)) closePanel();
+        if (m_priceVisible && !m_price.has(p)) closePanel();
         if (m_rewardsVisible) m_rescan.start(250); // the panel closed, changed tab, or nothing happened
     });
     connect(m_game.get(), &GameLink::gameDeactivated, this, [this] {
@@ -351,7 +362,12 @@ void App::endWelcome(bool seen)
     emit welcomeChanged();
 }
 
-void App::updateWatch() { if (m_game) m_game->watchDismiss(m_priceVisible || m_settingsVisible || m_rewardsVisible || m_stringsVisible || m_changelogVisible); }
+// Called whenever a window opens or closes.
+void App::updateWatch()
+{
+    dropWindow(); // one that closes while it is being dragged never hears of the mouse button
+    if (m_game) m_game->watchDismiss(m_priceVisible || m_settingsVisible || m_rewardsVisible || m_stringsVisible || m_changelogVisible);
+}
 
 void App::setStatus(const QString &s, bool busy)
 {
@@ -449,7 +465,7 @@ void App::showItem(const QString &text, bool place)
         const QPoint c = m_game ? m_game->cursor() : g.center();
         int x = c.x() > g.center().x() ? g.right() - side - width - gap : g.left() + side + gap;
         x = std::clamp(x, g.left() + gap, std::max(g.left() + gap, g.right() - width - gap));
-        m_panel = QRect(x, g.top() + int(g.height() * 0.06), width, int(g.height() * 0.86));
+        putWindow(u"price"_s, QRect(x, g.top() + int(g.height() * 0.06), width, int(g.height() * 0.86)), g);
     }
 
     m_api.cancel();
@@ -664,6 +680,94 @@ void App::placeScale(const QRect &g) { m_scale = std::clamp(g.height() / 1200.0,
 
 void App::saveConfig() { config.save(); }
 
+// ---------------------------------------------------------------- where the windows are
+
+Place *App::place(const QString &name)
+{
+    return name == "price"_L1 ? &m_price : name == "settings"_L1 ? &m_settings : name == "strings"_L1 ? &m_saved : name == "changelog"_L1 ? &m_news : nullptr;
+}
+
+void App::putWindow(const QString &name, const QRect &automatic, const QRect &game)
+{
+    Place &p = *place(name);
+    m_bounds = game;
+    p.area = automatic;
+    p.wanted = p.automatic = automatic.topLeft();
+    if (const auto at = config.places.constFind(name); at != config.places.constEnd())
+        p.wanted = game.topLeft() + QPoint(int(std::lround(at->x() * (game.width() - automatic.width()))), int(std::lround(at->y() * game.height())));
+    keepInside(p);
+    emit placesChanged();
+}
+
+// A window can grow after it was placed, so this is not only for those that are being moved.
+void App::keepInside(Place &p)
+{
+    const QRect &g = m_bounds;
+    const QPoint at(std::max(g.left(), std::min(p.wanted.x(), g.right() + 1 - p.area.width())), std::max(g.top(), std::min(p.wanted.y(), g.bottom() + 1 - p.height)));
+    if (at == p.area.topLeft()) return;
+    p.area.moveTopLeft(at);
+    emit placesChanged();
+}
+
+void App::setWindowHeight(const QString &name, int h)
+{
+    Place *p = place(name);
+    if (!p || p->height == h) return;
+    p->height = h;
+    keepInside(*p);
+}
+
+void App::moveWindow(const QString &name, QPoint topLeft)
+{
+    Place *p = place(name);
+    if (!p || m_bounds.isEmpty()) return;
+    p->wanted = topLeft;
+    keepInside(*p);
+    p->wanted = p->area.topLeft();
+}
+
+void App::grabWindow(const QString &name)
+{
+    const Place *p = place(name);
+    if (!p) return;
+    m_dragged = name;
+    m_dragFrom = QCursor::pos();
+    m_dragOffset = p->area.topLeft() - m_dragFrom;
+    m_dragMoved = false;
+    m_drag.start();
+}
+
+void App::dragWindow()
+{
+    if (m_dragged.isEmpty()) return;
+    const QPoint now = QCursor::pos();
+    m_dragMoved |= (now - m_dragFrom).manhattanLength() > 4; // a click isn't a move
+    if (m_dragMoved) moveWindow(m_dragged, now + m_dragOffset);
+}
+
+void App::dropWindow()
+{
+    dragWindow();
+    m_drag.stop();
+    const QString name = std::exchange(m_dragged, {});
+    if (name.isEmpty() || !m_dragMoved) return;
+    const QRect a = place(name)->area;
+    config.places[name] = {std::clamp((a.left() - m_bounds.left()) / double(std::max(1, m_bounds.width() - a.width())), 0.0, 1.0),
+                           std::clamp((a.top() - m_bounds.top()) / double(std::max(1, m_bounds.height())), 0.0, 1.0)};
+    saveConfig();
+}
+
+void App::resetWindow(const QString &name)
+{
+    Place *p = place(name);
+    if (!p) return;
+    m_dragged.clear();
+    m_drag.stop();
+    p->wanted = p->automatic;
+    keepInside(*p);
+    if (config.places.remove(name)) saveConfig();
+}
+
 const Price *App::priceOf(const Item &item) const
 {
     return item.rarity == "Unique"_L1 ? m_prices.findUnique(item.name, item.base) : m_prices.find(item.base);
@@ -823,7 +927,7 @@ void App::openChangelog()
     const QRect g = m_game && m_game->gameFound() ? m_game->geometry() : QGuiApplication::primaryScreen()->geometry();
     placeScale(g);
     const int width = int(480 * m_scale);
-    m_changelogArea = QRect(g.center().x() - width / 2, g.top() + int(g.height() * 0.15), width, int(g.height() * 0.7));
+    putWindow(u"changelog"_s, QRect(g.center().x() - width / 2, g.top() + int(g.height() * 0.15), width, int(g.height() * 0.7)), g);
     if (hasNews()) {
         // Everything above the version that ran last. Without one, only what this version brings.
         m_newEntries = 1;
@@ -861,7 +965,7 @@ void App::openStrings()
     const QRect g = m_game && m_game->gameFound() ? m_game->geometry() : QGuiApplication::primaryScreen()->geometry();
     placeScale(g);
     const int width = int(440 * m_scale);
-    m_stringsArea = QRect(g.center().x() - width / 2, g.top() + int(g.height() * 0.15), width, int(g.height() * 0.7));
+    putWindow(u"strings"_s, QRect(g.center().x() - width / 2, g.top() + int(g.height() * 0.15), width, int(g.height() * 0.7)), g);
     m_stringsVisible = true;
     emit changed();
     emit stringsChanged();
@@ -929,7 +1033,7 @@ void App::openSettings()
     placeScale(g);
     const int width = int(440 * m_scale);
     // Take the price panel's place if there is one, otherwise the middle of the game.
-    m_settingsArea = QRect(m_priceVisible ? m_panel.left() : g.center().x() - width / 2, g.top() + int(g.height() * (m_priceVisible ? 0.06 : 0.2)), width, int(g.height() * 0.78));
+    putWindow(u"settings"_s, QRect(m_priceVisible ? m_price.area.left() : g.center().x() - width / 2, m_priceVisible ? m_price.area.top() : g.top() + int(g.height() * 0.2), width, int(g.height() * 0.78)), g);
     m_settingsNote.clear();
     m_settingsVisible = true;
     emit changed();

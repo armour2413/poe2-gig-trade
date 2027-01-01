@@ -10,8 +10,8 @@ Window {
     y: app.settingsArea.y
     width: Math.max(1, app.settingsArea.width)
     height: Math.max(1, body.implicitHeight + body.pad)
-    onHeightChanged: app.setSettingsHeight(height)
-    onVisibleChanged: if (visible) { raise(); app.setSettingsHeight(height) }
+    onHeightChanged: app.setWindowHeight("settings", height)
+    onVisibleChanged: if (visible) { raise(); app.setWindowHeight("settings", height) }
 
     component Hint: Label { color: Theme.dim; font.pixelSize: Theme.px(13); width: body.width; wrapMode: Text.WordWrap }
 
@@ -73,6 +73,7 @@ Window {
         spacing: Theme.px(14)
 
         Header {
+            window: "settings"
             x: -body.pad + Theme.px(3); width: body.width + 2 * (body.pad - Theme.px(3))
             title: "Settings"
             tint: Theme.gold
@@ -151,5 +152,6 @@ Window {
             Chip { anchors.right: parent.right; text: "What's new"; onClicked: app.openChangelog() }
         }
         Hint { text: "Saved automatically. Shortcuts of your desktop, such as Alt+Tab, can't be used here." }
+        Hint { text: "Drag a window by its title to move it. Double-click the title to put it back." }
     }
 }
