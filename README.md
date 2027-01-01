@@ -21,7 +21,10 @@ A total such as "total Elemental Resistance" unfolds with a click on ▾, to sea
 
 Open the list with `Ctrl+Shift+F` and add a name and a text. With your stash or a shop open, click a string to put it in
 the search: the app presses `Ctrl+F` and `Ctrl+V` for you. "Paste" only presses `Ctrl+V`, for any other field that has the
-cursor. The string stays in the clipboard. They are kept in `~/.config/poe2-gig-trade/strings.json`.
+cursor. The string stays in the clipboard.
+
+Strings can be in any number of groups, such as Maps or Items: type the names when you edit one. The buttons above the list
+show one group at a time, and a new string starts out in the group that is open. The strings are kept in `~/.config/poe2-gig-trade/strings.json`.
 
 ## Install
 

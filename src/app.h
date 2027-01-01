@@ -19,6 +19,7 @@ struct Config {
     QString listing = QStringLiteral("securable");
     QString windowTitle = QStringLiteral("Path of Exile 2");
     bool autoUpdate = true;
+    QString stringsGroup;                        // the group of saved strings that was open last; empty for all
     QString seenVersion;                         // whose changelog was shown
     double range = 10;
     bool alerts = true;                          // tell when converting currency looks worthwhile
@@ -85,6 +86,8 @@ class App : public QObject {
     Q_PROPERTY(bool stringsVisible READ stringsVisible NOTIFY stringsChanged)
     Q_PROPERTY(QRect stringsArea READ stringsArea NOTIFY stringsChanged)
     Q_PROPERTY(QVariantList strings READ strings NOTIFY stringsEdited)
+    Q_PROPERTY(QStringList stringGroups READ stringGroups NOTIFY stringsEdited)
+    Q_PROPERTY(QString stringGroup READ stringGroup NOTIFY stringsEdited)
     Q_PROPERTY(bool welcomeVisible READ welcomeVisible NOTIFY welcomeChanged)
     Q_PROPERTY(QRect gameArea READ gameArea NOTIFY welcomeChanged)
     Q_PROPERTY(bool rewardsVisible READ rewardsVisible NOTIFY rewardsChanged)
@@ -154,11 +157,14 @@ public:
     bool stringsVisible() const { return m_stringsVisible; }
     QRect stringsArea() const { return m_stringsArea; }
     QVariantList strings() const;
+    QStringList stringGroups() const { return m_strings.groups(); }
+    QString stringGroup() const { return stringGroups().contains(config.stringsGroup) ? config.stringsGroup : QString(); }
+    Q_INVOKABLE void showStringGroup(const QString &group);
     Q_INVOKABLE void openStrings();
     Q_INVOKABLE void closeStrings();
     Q_INVOKABLE void setStringsHeight(int h) { m_stringsHeight = h; }
     Q_INVOKABLE void setStringsEditing(bool on) { m_stringsEditing = on; }
-    Q_INVOKABLE bool saveString(int index, const QString &name, const QString &text); // -1: a new one
+    Q_INVOKABLE bool saveString(int index, const QString &name, const QString &text, const QString &groups); // -1: a new one
     Q_INVOKABLE bool removeString(int index);
     Q_INVOKABLE void useString(int index, bool search); // into the game's search, or the field that has the cursor
 

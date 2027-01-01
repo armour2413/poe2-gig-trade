@@ -44,6 +44,7 @@ void Config::load()
     if (const QString c = o["currency"].toString(); kCurrencies.contains(c)) currency = c;
     seenVersion = o["seenVersion"].toString(seenVersion);
     windowTitle = o["windowTitle"].toString(windowTitle);
+    stringsGroup = o["stringsGroup"].toString(stringsGroup);
     autoUpdate = o["autoUpdate"].toBool(autoUpdate);
     alerts = o["convertAlerts"].toBool(alerts);
     range = std::clamp(o["searchRangePercent"].toDouble(range), 0.0, 50.0);
@@ -55,7 +56,7 @@ void Config::save() const
     QSaveFile f(path());
     if (!f.open(QIODevice::WriteOnly)) { qWarning("cannot write %s", qPrintable(path())); return; }
     f.write(QJsonDocument(QJsonObject{{"league"_L1, league}, {"priceKey"_L1, priceKey}, {"expeditionKey"_L1, expeditionKey}, {"settingsKey"_L1, settingsKey}, {"stringsKey"_L1, stringsKey}, {"listing"_L1, listing}, {"currency"_L1, currency},
-                                      {"windowTitle"_L1, windowTitle}, {"seenVersion"_L1, seenVersion}, {"searchRangePercent"_L1, range}, {"convertAlerts"_L1, alerts}, {"autoUpdate"_L1, autoUpdate}}).toJson());
+                                      {"windowTitle"_L1, windowTitle}, {"seenVersion"_L1, seenVersion}, {"searchRangePercent"_L1, range}, {"convertAlerts"_L1, alerts}, {"autoUpdate"_L1, autoUpdate}, {"stringsGroup"_L1, stringsGroup}}).toJson());
     f.commit();
 }
 
@@ -850,7 +851,7 @@ void App::closeChangelog(bool read)
 QVariantList App::strings() const
 {
     QVariantList out;
-    for (const SavedString &s : m_strings.all()) out << QVariantMap{{u"name"_s, s.name}, {u"text"_s, s.text}};
+    for (const SavedString &s : m_strings.all()) out << QVariantMap{{u"name"_s, s.name}, {u"text"_s, s.text}, {u"groups"_s, s.groups}, {u"row"_s, int(out.size())}};
     return out;
 }
 
@@ -876,9 +877,17 @@ void App::closeStrings()
     updateWatch();
 }
 
-bool App::saveString(int index, const QString &name, const QString &text)
+void App::showStringGroup(const QString &group)
 {
-    if (!m_strings.put(index, name, text)) return false;
+    if (group == config.stringsGroup) return;
+    config.stringsGroup = group;
+    saveConfig();
+    emit stringsEdited();
+}
+
+bool App::saveString(int index, const QString &name, const QString &text, const QString &groups)
+{
+    if (!m_strings.put(index, name, text, groups)) return false;
     emit stringsEdited();
     return true;
 }

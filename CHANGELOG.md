@@ -3,6 +3,12 @@
 Versions are named after the Path of Exile 2 version they are made for, followed by a build number: `1.0.1-4` is the
 fourth build for Path of Exile 2 1.0.1.
 
+## 1.0.1-5 (2027-01-01)
+
+### Added
+- Groups for saved strings, such as Maps or Items. Name them as you like, put a string in as many as you want, and show one
+  group at a time.
+
 ## 1.0.1-4 (2027-01-01)
 
 ### Added

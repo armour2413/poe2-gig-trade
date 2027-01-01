@@ -549,6 +549,11 @@ private slots:
         s.load();
         QCOMPARE(s.all().size(), 1);
         QCOMPARE(s.all()[0].text, u"c"_s);
+        QVERIFY(s.put(0, u"c"_s, u"c"_s, u" maps ,Items,, MAPS"_s) && s.put(-1, u"d"_s, u"d"_s, u"Maps, a b"_s));
+        s.load();
+        QCOMPARE(s.all()[0].groups, QStringList({u"maps"_s, u"Items"_s}));
+        QCOMPARE(s.all()[1].groups, QStringList({u"maps"_s, u"a b"_s}));     // spelled like the one that exists
+        QCOMPARE(s.groups(), QStringList({u"a b"_s, u"Items"_s, u"maps"_s}));
         // A broken file is set aside, not overwritten.
         QFile f(SavedStrings::path());
         QVERIFY(f.open(QIODevice::WriteOnly) && f.write("[{oops") > 0);
