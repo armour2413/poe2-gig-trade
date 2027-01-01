@@ -33,7 +33,7 @@ QStringList SavedStrings::splitGroups(const QString &text, const QStringList &kn
     QStringList out;
     for (const QString &part : text.split(u',')) {
         QString g = clean(part).left(30).trimmed();
-        if (const auto i = known.indexOf(g, 0, Qt::CaseInsensitive); i >= 0) g = known[i];
+        for (const QString &k : known) if (!k.compare(g, Qt::CaseInsensitive)) { g = k; break; }
         if (!g.isEmpty() && !out.contains(g, Qt::CaseInsensitive)) out << g;
     }
     return out;
