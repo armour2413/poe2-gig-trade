@@ -1,0 +1,44 @@
+# Changelog
+
+Versions are named after the Path of Exile 2 version they are made for, followed by a build number: `1.0.1-4` is the
+fourth build for Path of Exile 2 1.0.1.
+
+## 1.0.1-4 (2027-01-01)
+
+### Added
+- Updates: when the AppImage starts, it looks for a new version on GitHub, installs it and restarts once nothing is open.
+  This can be turned off in the settings.
+- This changelog. It opens in the game the first time a new version runs, and any time from the settings or the tray icon.
+- Versions now say which version of Path of Exile 2 they are made for.
+
+## 1.0.1-3 (2027-01-01)
+
+### Added
+- Saved strings (`Ctrl+Shift+F`): keep regexes and other text, and put them into the game's search or any other field with
+  a click.
+- Nearly any key can be a shortcut now, such as Tab, Space, the arrows, punctuation and the numpad.
+
+### Fixed
+- Shortcuts with Shift or C in them, such as `Ctrl+Shift+G` or `Alt+C`, were accepted but never checked a price.
+- One unusable shortcut no longer stops the others from working.
+- Expedition: lists with only a few rewards were often not found.
+- Expedition: a single reward was ignored when essences were on screen as well.
+
+## 1.0.1-2 (2026-12-31)
+
+### Added
+- "Search base" for magic items: looks for the same base with the item's good modifiers.
+- When no expedition reward is found, the picture is kept on your computer so the cause can be looked into.
+
+### Fixed
+- Expedition: rewards are found on dark panels and beside light scenery.
+- Expedition: a reward whose quantity can't be read can still be marked as the best one.
+
+## 1.0.1-1 (2026-12-31)
+
+### Added
+- Price check for the item under the cursor (`Ctrl+D`), with modifier tiers and a search you can adjust.
+- Prices for expedition rewards, and for essences before you open them (`Ctrl+E`).
+- Jewels: what every two of the modifiers go for. Uniques: what each corruption goes for.
+- Price history for currency, and a hint when converting it looks worthwhile.
+- Settings in the game (`Ctrl+Shift+D`) for currency, league, listings and shortcuts.

@@ -501,6 +501,8 @@ private slots:
             app.setSearchRange(20);
             QVERIFY(app.alerts());
             app.setAlerts(false);
+            QVERIFY(app.autoUpdate());
+            app.setAutoUpdate(false);
             QVERIFY(app.setHotkey(u"price"_s, Qt::Key_G, Qt::ControlModifier | Qt::ShiftModifier));
             QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_G, Qt::NoModifier));        // would swallow normal typing
             QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_F, Qt::NoModifier));
@@ -517,6 +519,7 @@ private slots:
         QCOMPARE(c.listing, u"any"_s);
         QCOMPARE(c.range, 20.0);
         QVERIFY(!c.alerts);
+        QVERIFY(!c.autoUpdate);
         QCOMPARE(c.priceKey, u"Ctrl+Shift+G"_s);
         QCOMPARE(c.expeditionKey, u"F6"_s);
         QCOMPARE(c.settingsKey, u"Ctrl+Shift+Tab"_s);
@@ -553,6 +556,77 @@ private slots:
         s.load();
         QVERIFY(s.all().isEmpty() && QFile::exists(SavedStrings::path() + u".broken"_s));
         QFile::remove(SavedStrings::path() + u".broken"_s);
+        QStandardPaths::setTestModeEnabled(false);
+    }
+    void changelog()
+    {
+        const auto made = Changelog::parse(u"# Changelog\n\nIntro\n\n## 1.0.2-1 (2027-02-03)\n\n### Fixed\n- One `key`,\n  wrapped\n- Two\n"_s);
+        QCOMPARE(made.size(), 1);
+        QCOMPARE(made[0].toMap()["groups"_L1].toList()[0].toMap()["items"_L1].toStringList(), QStringList({u"One key, wrapped"_s, u"Two"_s}));
+        // The real one: every entry has content, newest first, and its top is the version that was built.
+        const auto all = Changelog::bundled();
+        QCOMPARE(App().version(), QStringLiteral(APP_VERSION));
+        QVERIFY(all.size() >= 4);
+        QFile f(u":/CHANGELOG.md"_s);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(all.size(), ('\n' + f.readAll()).count("\n## ")); // none was skipped for a typo
+        QList<int> before;
+        for (const QVariant &v : all) {
+            const auto e = v.toMap();
+            QVERIFY(!e["groups"_L1].toList().isEmpty());
+            for (const QVariant &g : e["groups"_L1].toList()) QVERIFY(!g.toMap()["items"_L1].toStringList().isEmpty());
+            QList<int> n;
+            for (const QString &p : e["version"_L1].toString().split(QRegularExpression(u"[.-]"_s))) {
+                const bool letter = p.back().isLetter();       // the game has versions like 1.0.1b
+                n << (letter ? p.chopped(1) : p).toInt() * 100 + (letter ? p.back().unicode() - u'a' + 1 : 0);
+            }
+            QVERIFY(before.isEmpty() || n < before);
+            before = n;
+        }
+    }
+    void updates()
+    {
+        QVERIFY(Updater::order(u"1.0.1-4"_s) < Updater::order(u"v1.0.1-10"_s));
+        QVERIFY(Updater::order(u"1.0.1-10"_s) < Updater::order(u"1.0.1b-1"_s));
+        QVERIFY(Updater::order(u"1.0.1b-9"_s) < Updater::order(u"1.0.2-1"_s));
+        QVERIFY(Updater::order(u"1.0.9-9"_s) < Updater::order(u"1.0.10-1"_s));
+        for (const QString &bad : {u"latest"_s, u"1.0.1"_s, u"1.0.1-4-rc"_s, u""_s}) QVERIFY(Updater::order(bad).isEmpty());
+        const QString from = u"https://github.com/armour2413/poe2-gig-trade/releases/download/"_s;
+        const auto answer = [&](const QString &tag, const QString &url, const QString &digest, bool draft = false) {
+            return QJsonDocument(QJsonObject{{"tag_name"_L1, tag}, {"draft"_L1, draft}, {"assets"_L1, QJsonArray{QJsonObject{
+                {"name"_L1, "poe2-gig-trade-x86_64.AppImage"_L1}, {"size"_L1, 7}, {"browser_download_url"_L1, url}, {"digest"_L1, digest}}}}}).toJson(); };
+        const QString url = from + u"v1.0.1-5/x"_s, sum = u"sha256:"_s + QString(64, u'a');
+        const auto found = [&](const QByteArray &a) { return Updater::newer(a, u"1.0.1-4"_s, from).version; };
+        QCOMPARE(found(answer(u"v1.0.1-5"_s, url, sum)), u"1.0.1-5"_s);
+        QVERIFY(found(answer(u"v1.0.1-4"_s, url, sum)).isEmpty());               // the same
+        QVERIFY(found(answer(u"v1.0.1-3"_s, url, sum)).isEmpty());               // older
+        QVERIFY(found(answer(u"latest"_s, url, sum)).isEmpty());
+        QVERIFY(found(answer(u"v1.0.1-5"_s, url, sum, true)).isEmpty());
+        QVERIFY(found(answer(u"v1.0.1-5"_s, url, QString())).isEmpty());         // nothing to check it against
+        QVERIFY(found(answer(u"v1.0.1-5"_s, u"https://example.com/x"_s, sum)).isEmpty());
+        QVERIFY(found("<html>").isEmpty());
+    }
+    void changelogOnce()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QFile::remove(Config::path());
+        {
+            App app;
+            app.config.load();
+            QVERIFY(app.hasNews());
+            app.config.seenVersion = u"1.0.1-2"_s;
+            app.openChangelog();
+            QCOMPARE(app.newEntries(), int(app.changelog().size()) - 2);
+            app.closeChangelog(false);                     // not read yet
+            QVERIFY(app.hasNews());
+            app.openChangelog();
+            app.closeChangelog();
+            QVERIFY(!app.hasNews());
+        }
+        App app;
+        app.config.load();
+        QVERIFY(!app.hasNews());
+        QFile::remove(Config::path());
         QStandardPaths::setTestModeEnabled(false);
     }
     void hotkeyNames()

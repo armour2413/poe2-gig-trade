@@ -17,6 +17,8 @@
 #include <QSystemTrayIcon>
 #include <QTextStream>
 #include <QUrl>
+#include <linux/close_range.h>
+#include <unistd.h>
 
 using namespace Qt::StringLiterals;
 
@@ -114,6 +116,7 @@ int main(int argc, char **argv)
     QMenu menu;
     menu.addAction(u"Settings"_s, &app, &App::openSettings);
     menu.addAction(u"Saved strings"_s, &app, &App::openStrings);
+    menu.addAction(u"What's new"_s, &app, &App::openChangelog);
     QMenu *leagueMenu = menu.addMenu(u"League"_s);
     menu.addAction(u"Open config file"_s, [] { QDesktopServices::openUrl(QUrl::fromLocalFile(Config::path())); });
     menu.addAction(u"Quit"_s, &qt, &QCoreApplication::quit);
@@ -143,5 +146,19 @@ int main(int argc, char **argv)
     QString error;
     if (!app.start(&error)) { qCritical("%s", qPrintable(error)); return 1; }
     qInfo("ready: %s = price check, %s = expedition", qPrintable(app.config.priceKey), qPrintable(app.config.expeditionKey));
-    return qt.exec();
+    bool restart = false;
+    QObject::connect(&app, &App::restartWanted, &qt, [&] { restart = true; qt.quit(); });
+    const int code = qt.exec();
+    if (!restart) return code;
+    // Become the new version in place. That frees the hotkeys and everything else at the same moment; closing all
+    // files also lets go of the old AppImage.
+    qInfo("restarting %s", qPrintable(app.appFile()));
+    lock.unlock();
+    for (const char *name : {"APPIMAGE", "APPDIR", "ARGV0", "OWD"}) qunsetenv(name);
+    const QByteArray file = QFile::encodeName(app.appFile());
+    argv[0] = const_cast<char *>(file.constData());
+    close_range(3, ~0u, CLOSE_RANGE_CLOEXEC);
+    execv(file.constData(), argv);
+    qCritical("can't start %s", file.constData());
+    return 1;
 }

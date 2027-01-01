@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.21)
-project(poe2-gig-trade VERSION 0.1.0 LANGUAGES CXX)
+# The version is the topmost one in the changelog: the Path of Exile 2 version and a build number.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS CHANGELOG.md)
+file(STRINGS CHANGELOG.md APP_VERSION REGEX "^## " LIMIT_COUNT 1)
+if(NOT APP_VERSION MATCHES "^## ([0-9]+\\.[0-9]+\\.[0-9]+[a-z]?-[0-9]+) \\([0-9-]+\\)$")
+  message(FATAL_ERROR "CHANGELOG.md must start with an entry like '## 1.0.1-4 (2027-01-01)', not '${APP_VERSION}'")
+endif()
+set(APP_VERSION "${CMAKE_MATCH_1}")
+project(poe2-gig-trade LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,8 +24,8 @@ pkg_check_modules(TESSERACT REQUIRED IMPORTED_TARGET tesseract)
 pkg_check_modules(XLIBS REQUIRED IMPORTED_TARGET x11 xtst xi)
 
 add_library(core STATIC
-  src/app.cpp src/app.h src/capture.cpp src/capture.h src/gamelink.cpp src/gamelink.h
-  src/corruption.cpp src/corruption.h src/gamefont.cpp src/gamefont.h src/item.cpp src/item.h src/modinfo.cpp src/modinfo.h src/net.cpp src/net.h src/query.cpp src/query.h src/runepanel.cpp src/runepanel.h src/savedstrings.cpp src/savedstrings.h src/trend.cpp src/trend.h)
+  src/app.cpp src/app.h src/capture.cpp src/capture.h src/changelog.cpp src/changelog.h src/gamelink.cpp src/gamelink.h
+  src/corruption.cpp src/corruption.h src/gamefont.cpp src/gamefont.h src/item.cpp src/item.h src/modinfo.cpp src/modinfo.h src/net.cpp src/net.h src/query.cpp src/query.h src/runepanel.cpp src/runepanel.h src/savedstrings.cpp src/savedstrings.h src/trend.cpp src/trend.h src/updater.cpp src/updater.h)
 target_include_directories(core PUBLIC src)
 target_compile_options(core PRIVATE -Wall -Wextra)
 target_link_libraries(core PUBLIC Qt6::Gui Qt6::Network Qt6::DBus Qt6::Quick PkgConfig::TESSERACT PkgConfig::XLIBS Threads::Threads ZLIB::ZLIB)
@@ -26,7 +33,7 @@ target_link_libraries(core PUBLIC Qt6::Gui Qt6::Network Qt6::DBus Qt6::Quick Pkg
 qt_add_resources(RESOURCES resources.qrc)
 add_executable(poe2-gig-trade src/main.cpp ${RESOURCES})
 target_link_libraries(poe2-gig-trade PRIVATE core Qt6::Widgets Qt6::Qml)
-target_compile_definitions(poe2-gig-trade PRIVATE APP_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(poe2-gig-trade PRIVATE APP_VERSION="${APP_VERSION}")
 
 include(GNUInstallDirs)
 install(TARGETS poe2-gig-trade)
@@ -43,7 +50,7 @@ if(BUILD_TESTING)
   add_executable(tests tests/tests.cpp ${RESOURCES})
   target_link_libraries(tests PRIVATE core Qt6::Test)
   target_include_directories(tests PRIVATE src)
-  target_compile_definitions(tests PRIVATE TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+  target_compile_definitions(tests PRIVATE TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests" APP_VERSION="${APP_VERSION}")
   add_test(NAME tests COMMAND tests)
   set_tests_properties(tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

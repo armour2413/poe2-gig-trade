@@ -1,4 +1,4 @@
-# Builds the AppImage and runs the tests. A push to main also replaces the file in the "latest" release.
+# Builds the AppImage and runs the tests. On main, a version that is new in CHANGELOG.md is also published as a release.
 name: AppImage
 on:
   push:
@@ -38,20 +38,17 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: appimage
+          path: dist
       - name: Publish
         run: |
-          file=poe2-gig-trade-x86_64.AppImage
-          chmod +x "$file"
-          notes="Built automatically from $GITHUB_SHA on $(date -u +%F).
-
-          Download the AppImage, make it executable (\`chmod +x $file\`) and run it."
-          if gh release view latest >/dev/null 2>&1; then
-            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release upload latest "$file" --clobber
-            gh release edit latest --notes "$notes"
-          else
-            gh release create latest "$file" --target "$GITHUB_SHA" --title "Latest build" --notes "$notes"
+          version=$(./packaging/release-notes.sh)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "::notice::$version is already published. Add a new version to CHANGELOG.md to publish this change."
+            exit 0
           fi
+          ./packaging/release-notes.sh --notes > notes.md
+          gh release create "v$version" dist/poe2-gig-trade-x86_64.AppImage --target "$GITHUB_SHA" --latest --title "$version" --notes-file notes.md

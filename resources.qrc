@@ -14,8 +14,10 @@
     <file>qml/HistoryChart.qml</file>
     <file>qml/SettingsPanel.qml</file>
     <file>qml/StringsPanel.qml</file>
+    <file>qml/ChangelogPanel.qml</file>
     <file>qml/RewardLabels.qml</file>
     <file>qml/Welcome.qml</file>
+    <file>CHANGELOG.md</file>
     <file>data/stats.ndjson</file>
     <file>data/tiers.json</file>
     <file>data/corruptions.json</file>

@@ -138,6 +138,18 @@ Window {
             KeyRow { title: "Settings"; name: "settings" }
         }
         Hint { visible: app.settingsNote !== ""; text: app.settingsNote; color: Theme.warn }
+        Choice {
+            visible: app.canUpdate
+            title: "Update when the app starts"
+            current: app.autoUpdate ? "on" : "off"
+            options: [{ value: "on", label: "On" }, { value: "off", label: "Off" }]
+            onPicked: v => app.setAutoUpdate(v === "on")
+        }
+        Item {
+            width: parent.width; height: Theme.px(25)
+            Label { anchors.verticalCenter: parent.verticalCenter; text: "Version " + app.version + (app.updateNote ? "  ·  " + app.updateNote : ""); color: Theme.dim }
+            Chip { anchors.right: parent.right; text: "What's new"; onClicked: app.openChangelog() }
+        }
         Hint { text: "Saved automatically. Shortcuts of your desktop, such as Alt+Tab, can't be used here." }
     }
 }

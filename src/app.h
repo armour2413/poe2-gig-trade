@@ -1,10 +1,12 @@
 #pragma once
+#include "changelog.h"
 #include "corruption.h"
 #include "gamelink.h"
 #include "net.h"
 #include "query.h"
 #include "runepanel.h"
 #include "savedstrings.h"
+#include "updater.h"
 #include <QAbstractListModel>
 #include <QElapsedTimer>
 #include <QRect>
@@ -16,6 +18,8 @@ struct Config {
     QString currency = QStringLiteral("auto");   // auto, ex, chaos, div
     QString listing = QStringLiteral("securable");
     QString windowTitle = QStringLiteral("Path of Exile 2");
+    bool autoUpdate = true;
+    QString seenVersion;                         // whose changelog was shown
     double range = 10;
     bool alerts = true;                          // tell when converting currency looks worthwhile
     QVector<QPair<QString, QString *>> hotkeys() { return {{QStringLiteral("price"), &priceKey}, {QStringLiteral("expedition"), &expeditionKey}, {QStringLiteral("strings"), &stringsKey}, {QStringLiteral("settings"), &settingsKey}}; }
@@ -70,6 +74,14 @@ class App : public QObject {
     Q_PROPERTY(bool alerts READ alerts NOTIFY changed)
     Q_PROPERTY(QVariantMap keys READ keys NOTIFY changed)
     Q_PROPERTY(QString settingsNote READ settingsNote NOTIFY changed)
+    Q_PROPERTY(QString version READ version CONSTANT)
+    Q_PROPERTY(bool canUpdate READ canUpdate CONSTANT)
+    Q_PROPERTY(bool autoUpdate READ autoUpdate NOTIFY changed)
+    Q_PROPERTY(QString updateNote READ updateNote NOTIFY changed)
+    Q_PROPERTY(QVariantList changelog READ changelog CONSTANT)
+    Q_PROPERTY(bool changelogVisible READ changelogVisible NOTIFY changelogChanged)
+    Q_PROPERTY(QRect changelogArea READ changelogArea NOTIFY changelogChanged)
+    Q_PROPERTY(int newEntries READ newEntries NOTIFY changelogChanged)
     Q_PROPERTY(bool stringsVisible READ stringsVisible NOTIFY stringsChanged)
     Q_PROPERTY(QRect stringsArea READ stringsArea NOTIFY stringsChanged)
     Q_PROPERTY(QVariantList strings READ strings NOTIFY stringsEdited)
@@ -124,6 +136,21 @@ public:
     Q_INVOKABLE void setAlerts(bool on);
     Q_INVOKABLE bool setHotkey(const QString &name, int key, int modifiers, int keycode = 0);
 
+    QString version() const { return m_changelog.value(0).toMap().value(QStringLiteral("version")).toString(); }
+    bool canUpdate() const { return m_updater.canUpdate(); }
+    bool autoUpdate() const { return config.autoUpdate; }
+    QString updateNote() const { return m_updater.note(); }
+    QString appFile() const { return m_updater.file(); }
+    Q_INVOKABLE void setAutoUpdate(bool on);
+    QVariantList changelog() const { return m_changelog; }
+    bool changelogVisible() const { return m_changelogVisible; }
+    QRect changelogArea() const { return m_changelogArea; }
+    int newEntries() const { return m_newEntries; } // how many at the top came since the last version that ran
+    bool hasNews() const { return config.seenVersion != version(); }
+    Q_INVOKABLE void openChangelog();
+    Q_INVOKABLE void closeChangelog(bool read = true);
+    Q_INVOKABLE void setChangelogHeight(int h) { m_changelogHeight = h; }
+
     bool stringsVisible() const { return m_stringsVisible; }
     QRect stringsArea() const { return m_stringsArea; }
     QVariantList strings() const;
@@ -165,6 +192,8 @@ signals:
     void rewardsChanged();
     void welcomeChanged();
     void stringsChanged();
+    void changelogChanged();
+    void restartWanted();                        // an update is in place and nobody is using the app
     void stringsEdited();
     void leaguesChanged();
     void notify(const QString &text);
@@ -230,6 +259,13 @@ private:
     QString m_itemText, m_settingsNote, m_historyUnit;
     QRect m_settingsArea, m_gameArea;
     bool m_welcomed = false;
+    QVariantList m_changelog = Changelog::bundled();
+    Updater m_updater{&m_nam, version()};
+    QTimer m_restart;
+    QRect m_changelogArea;
+    int m_changelogHeight = 0, m_newEntries = 0;
+    bool m_changelogVisible = false, m_changelogNews = false; // it opened by itself
+    QElapsedTimer m_changelogShown;
     SavedStrings m_strings;
     QRect m_stringsArea;
     int m_stringsHeight = 0;

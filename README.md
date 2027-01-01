@@ -27,7 +27,12 @@ cursor. The string stays in the clipboard. They are kept in `~/.config/poe2-gig-
 
 **AppImage:** download
 [poe2-gig-trade-x86_64.AppImage](https://github.com/armour2413/poe2-gig-trade/releases/latest/download/poe2-gig-trade-x86_64.AppImage),
-make it executable, run it. It is rebuilt after every change. It needs a 64-bit Linux with glibc 2.36 or newer (Debian 12,
+make it executable, run it. See [what changed](CHANGELOG.md); the app also shows that
+after an update, and any time from its settings.
+
+The AppImage keeps itself up to date: when it starts, it asks GitHub for a newer release, checks the download, replaces its
+own file and restarts once nothing is open. Turn that off in the settings if you prefer. It must be in a folder you can
+write to. Builds of your own are never touched. It needs a 64-bit Linux with glibc 2.36 or newer (Debian 12,
 Ubuntu 23.04, Fedora 37, SteamOS 3.5 or later, and any current rolling distribution).
 
     chmod +x poe2-gig-trade-x86_64.AppImage
@@ -36,6 +41,11 @@ Ubuntu 23.04, Fedora 37, SteamOS 3.5 or later, and any current rolling distribut
 **To build the AppImage** you only need Docker or Podman. Run this again after any change:
 
     ./packaging/build-appimage.sh        # writes dist/poe2-gig-trade-x86_64.AppImage
+
+**To publish a new version**, add it at the top of `CHANGELOG.md` and push to `main`. That entry decides the version
+everywhere: in the app, in the list it shows in the game, and for the release that GitHub builds. The name is the Path of
+Exile 2 version followed by a build number, which starts again at 1 when the game is updated. Pushes without a new version
+are built and tested, but not published.
 
 The first run prepares a Debian 12 build image, later runs only compile what changed. It runs the tests and stops if one
 fails.
@@ -69,6 +79,7 @@ saved to `~/.config/poe2-gig-trade/config.json`. If you edit that file by hand, 
 | Listings to search | `listing` | `securable` instant buyout, `available` plus in-person, `any` includes offline |
 | Search below my rolls by | `searchRangePercent` | 0 to 50 |
 | Tell me when to convert currency | `convertAlerts` | `true` or `false` |
+| Update when the app starts | `autoUpdate` | `true` or `false` |
 | Hotkeys | `priceKey`, `expeditionKey`, `stringsKey`, `settingsKey` | Active only in the game. Nearly any key works; keys you type with need `Ctrl` or `Alt`. The file uses X11 key names: `Ctrl+Tab`, `Alt+space`, `Ctrl+Prior` (Page Up) |
 
 ## Where prices come from

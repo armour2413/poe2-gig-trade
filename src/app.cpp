@@ -42,7 +42,9 @@ void Config::load()
     stringsKey = o["stringsKey"].toString(stringsKey);
     if (const QString l = o["listing"].toString(); kListings.contains(l)) listing = l;
     if (const QString c = o["currency"].toString(); kCurrencies.contains(c)) currency = c;
+    seenVersion = o["seenVersion"].toString(seenVersion);
     windowTitle = o["windowTitle"].toString(windowTitle);
+    autoUpdate = o["autoUpdate"].toBool(autoUpdate);
     alerts = o["convertAlerts"].toBool(alerts);
     range = std::clamp(o["searchRangePercent"].toDouble(range), 0.0, 50.0);
 }
@@ -53,7 +55,7 @@ void Config::save() const
     QSaveFile f(path());
     if (!f.open(QIODevice::WriteOnly)) { qWarning("cannot write %s", qPrintable(path())); return; }
     f.write(QJsonDocument(QJsonObject{{"league"_L1, league}, {"priceKey"_L1, priceKey}, {"expeditionKey"_L1, expeditionKey}, {"settingsKey"_L1, settingsKey}, {"stringsKey"_L1, stringsKey}, {"listing"_L1, listing}, {"currency"_L1, currency},
-                                      {"windowTitle"_L1, windowTitle}, {"searchRangePercent"_L1, range}, {"convertAlerts"_L1, alerts}}).toJson());
+                                      {"windowTitle"_L1, windowTitle}, {"seenVersion"_L1, seenVersion}, {"searchRangePercent"_L1, range}, {"convertAlerts"_L1, alerts}, {"autoUpdate"_L1, autoUpdate}}).toJson());
     f.commit();
 }
 
@@ -266,12 +268,24 @@ bool App::start(QString *error)
     m_game = std::make_unique<GameLink>(config.windowTitle);
     if (!m_game->isValid()) { *error = u"No X11 display. The game runs through XWayland, so DISPLAY must be set."_s; return false; }
     if (const QString problem = bindHotkeys(); !problem.isEmpty()) emit notify(problem);
+    connect(&m_updater, &Updater::changed, this, &App::changed);
+    connect(&m_updater, &Updater::blocked, this, [this](const QString &v) { emit notify(u"Version %1 is available, but %2 can't be replaced. Download it from github.com/armour2413/poe2-gig-trade."_s.arg(v, m_updater.file())); });
+    connect(&m_updater, &Updater::installed, this, [this] { m_restart.start(1000); });
+    connect(&m_restart, &QTimer::timeout, this, [this] {
+        // Never take something off the screen, or swallow a key press that is being worked on.
+        if (m_priceVisible || m_settingsVisible || m_stringsVisible || m_changelogVisible || m_rewardsVisible || m_waitingCopy || m_scanning || m_keyboard) return;
+        m_restart.stop();
+        emit restartWanted();
+    });
+    if (config.autoUpdate) m_updater.check();
     m_strings.load();
     emit stringsEdited();
     connect(m_game.get(), &GameLink::hotkey, this, &App::onHotkey);
     connect(m_game.get(), &GameLink::copySent, this, [this] { if (m_waitingCopy) m_copyTimeout.start(900); });
-    connect(m_game.get(), &GameLink::escapePressed, this, [this] { closeAll(); });
+    connect(m_game.get(), &GameLink::escapePressed, this, [this] { closeChangelog(); closeAll(); });
     connect(m_game.get(), &GameLink::clicked, this, [this](QPoint p) {
+        // News stays until it is closed: in the middle of a fight the next click would take it away unread.
+        if (m_changelogVisible && !m_changelogNews && !QRect(m_changelogArea.topLeft(), QSize(m_changelogArea.width(), m_changelogHeight)).contains(p)) closeChangelog();
         // While a string is being edited a click elsewhere, say to copy a regex from the browser, must not lose it.
         if (m_stringsVisible && !m_stringsEditing && !QRect(m_stringsArea.topLeft(), QSize(m_stringsArea.width(), m_stringsHeight)).contains(p)) closeStrings();
         if (m_settingsVisible) {
@@ -314,10 +328,12 @@ bool App::start(QString *error)
 
 void App::welcome()
 {
-    if (m_welcomed || m_welcome.isActive()) return;
+    if ((m_welcomed || m_welcome.isActive()) && !hasNews()) return;
     // The game's window still moves and resizes right after it opens, so give it a moment.
     QTimer::singleShot(1000, this, [this] {
-        if (m_welcomed || m_welcome.isActive() || !m_game->gameActive()) return;
+        if (!m_game->gameActive()) return;
+        if (hasNews() && !m_changelogVisible && !m_priceVisible && !m_rewardsVisible && !m_settingsVisible && !m_stringsVisible) { openChangelog(); m_changelogNews = true; }
+        if (m_welcomed || m_welcome.isActive()) return;
         m_gameArea = m_game->geometry();
         placeScale(m_gameArea);
         m_welcome.start();
@@ -334,7 +350,7 @@ void App::endWelcome(bool seen)
     emit welcomeChanged();
 }
 
-void App::updateWatch() { if (m_game) m_game->watchDismiss(m_priceVisible || m_settingsVisible || m_rewardsVisible || m_stringsVisible); }
+void App::updateWatch() { if (m_game) m_game->watchDismiss(m_priceVisible || m_settingsVisible || m_rewardsVisible || m_stringsVisible || m_changelogVisible); }
 
 void App::setStatus(const QString &s, bool busy)
 {
@@ -348,6 +364,7 @@ void App::onHotkey(const QString &name)
     m_clock.start();
     endWelcome(true); // they know the keys
     m_prices.refreshIfStale();
+    closeChangelog(!m_changelogNews || m_changelogShown.elapsed() > 5000);
     if (name == "strings"_L1) {
         if (m_stringsVisible) closeStrings(); else openStrings();
         return;
@@ -760,6 +777,15 @@ void App::checkAlerts()
     if (out.open(QIODevice::WriteOnly)) { out.write(QJsonDocument(told).toJson(QJsonDocument::Compact)); out.commit(); }
 }
 
+void App::setAutoUpdate(bool on)
+{
+    if (on == config.autoUpdate) return;
+    config.autoUpdate = on;
+    saveConfig();
+    emit changed();
+    if (on) m_updater.check();
+}
+
 void App::setAlerts(bool on)
 {
     if (on == config.alerts) return;
@@ -786,6 +812,37 @@ void App::updateListings()
     std::sort(v.begin(), v.end());
     m_summary = v.size() >= 3 ? m_prices.format(v[v.size() / 2]) : QString();
     emit resultsChanged();
+}
+
+// ---------------------------------------------------------------- changelog
+
+void App::openChangelog()
+{
+    closeAll();
+    const QRect g = m_game && m_game->gameFound() ? m_game->geometry() : QGuiApplication::primaryScreen()->geometry();
+    placeScale(g);
+    const int width = int(480 * m_scale);
+    m_changelogArea = QRect(g.center().x() - width / 2, g.top() + int(g.height() * 0.15), width, int(g.height() * 0.7));
+    if (hasNews()) {
+        // Everything above the version that ran last. Without one, only what this version brings.
+        m_newEntries = 1;
+        for (qsizetype i = 0; i < m_changelog.size(); ++i) if (m_changelog[i].toMap()[u"version"_s].toString() == config.seenVersion) m_newEntries = int(i);
+    }
+    m_changelogVisible = true;
+    m_changelogNews = false;
+    m_changelogShown.start();
+    emit changed();
+    emit changelogChanged();
+    updateWatch();
+}
+
+void App::closeChangelog(bool read)
+{
+    if (!m_changelogVisible) return;
+    m_changelogVisible = m_changelogNews = false;
+    if (read && hasNews()) { config.seenVersion = version(); saveConfig(); }
+    emit changelogChanged();
+    updateWatch();
 }
 
 // ---------------------------------------------------------------- saved strings
@@ -888,6 +945,7 @@ void App::closeAll()
     closeSettings();
     closePanel();
     closeStrings();
+    closeChangelog(!m_changelogNews || m_changelogShown.elapsed() > 5000); // switching away at once isn't reading it
     hideRewards();
 }
 
