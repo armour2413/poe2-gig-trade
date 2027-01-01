@@ -4,6 +4,7 @@
 #include "net.h"
 #include "query.h"
 #include "runepanel.h"
+#include "savedstrings.h"
 #include <QAbstractListModel>
 #include <QElapsedTimer>
 #include <QRect>
@@ -11,12 +12,13 @@
 
 struct Config {
     QString league = QStringLiteral("auto");
-    QString priceKey = QStringLiteral("Ctrl+D"), expeditionKey = QStringLiteral("Ctrl+E"), settingsKey = QStringLiteral("Ctrl+Shift+D");
+    QString priceKey = QStringLiteral("Ctrl+D"), expeditionKey = QStringLiteral("Ctrl+E"), settingsKey = QStringLiteral("Ctrl+Shift+D"), stringsKey = QStringLiteral("Ctrl+Shift+F");
     QString currency = QStringLiteral("auto");   // auto, ex, chaos, div
     QString listing = QStringLiteral("securable");
     QString windowTitle = QStringLiteral("Path of Exile 2");
     double range = 10;
     bool alerts = true;                          // tell when converting currency looks worthwhile
+    QVector<QPair<QString, QString *>> hotkeys() { return {{QStringLiteral("price"), &priceKey}, {QStringLiteral("expedition"), &expeditionKey}, {QStringLiteral("strings"), &stringsKey}, {QStringLiteral("settings"), &settingsKey}}; }
     static QString path();
     void load();
     void save() const;
@@ -25,13 +27,13 @@ struct Config {
 class FilterModel : public QAbstractListModel {
     Q_OBJECT
 public:
-    enum Roles { LabelRole = Qt::UserRole + 1, TagRole, EnabledRole, HasValueRole, BoundRole, IsMinRole, GoodnessRole, TiersRole, PartsRole, PartRole, OpenRole, KindRole, ChipRole };
+    enum Roles { LabelRole = Qt::UserRole + 1, TagRole, EnabledRole, HasValueRole, BoundRole, IsMinRole, GoodnessRole, TiersRole, PartsRole, PartRole, OpenRole, HiddenRole, KindRole, ChipRole };
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex & = {}) const override { return int(filters.size()); }
     QVariant data(const QModelIndex &i, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
     void only(const QVector<int> &rows);          // tick these modifiers and no others
-    void reset(const QVector<Filter> &f) { beginResetModel(); filters = f; endResetModel(); }
+    void reset(const QVector<Filter> &f) { beginResetModel(); filters = f; m_before.clear(); endResetModel(); }
     Q_INVOKABLE void toggle(int row);
     Q_INVOKABLE void setBound(int row, const QString &text);
     Q_INVOKABLE void nudge(int row, int steps);
@@ -39,6 +41,8 @@ public:
     QVector<Filter> filters;
 private:
     void enable(int row, bool on);
+    void searchBase(bool on);                     // the base, item level and good modifiers only, or back to what was ticked before
+    QVector<bool> m_before;                       // empty unless searching for the base
 signals:
     void edited();
 };
@@ -66,6 +70,9 @@ class App : public QObject {
     Q_PROPERTY(bool alerts READ alerts NOTIFY changed)
     Q_PROPERTY(QVariantMap keys READ keys NOTIFY changed)
     Q_PROPERTY(QString settingsNote READ settingsNote NOTIFY changed)
+    Q_PROPERTY(bool stringsVisible READ stringsVisible NOTIFY stringsChanged)
+    Q_PROPERTY(QRect stringsArea READ stringsArea NOTIFY stringsChanged)
+    Q_PROPERTY(QVariantList strings READ strings NOTIFY stringsEdited)
     Q_PROPERTY(bool welcomeVisible READ welcomeVisible NOTIFY welcomeChanged)
     Q_PROPERTY(QRect gameArea READ gameArea NOTIFY welcomeChanged)
     Q_PROPERTY(bool rewardsVisible READ rewardsVisible NOTIFY rewardsChanged)
@@ -105,7 +112,7 @@ public:
     QString currency() const { return config.currency; }
     double searchRange() const { return config.range; }
     bool alerts() const { return config.alerts; }
-    QVariantMap keys() const;
+    QVariantMap keys();
     QString settingsNote() const { return m_settingsNote; }
     Q_INVOKABLE void openSettings();
     Q_INVOKABLE void closeSettings();            // back to the price check, if there was one
@@ -115,7 +122,18 @@ public:
     Q_INVOKABLE void selectListing(const QString &listing);
     Q_INVOKABLE void setSearchRange(double percent);
     Q_INVOKABLE void setAlerts(bool on);
-    Q_INVOKABLE bool setHotkey(const QString &name, int key, int modifiers);
+    Q_INVOKABLE bool setHotkey(const QString &name, int key, int modifiers, int keycode = 0);
+
+    bool stringsVisible() const { return m_stringsVisible; }
+    QRect stringsArea() const { return m_stringsArea; }
+    QVariantList strings() const;
+    Q_INVOKABLE void openStrings();
+    Q_INVOKABLE void closeStrings();
+    Q_INVOKABLE void setStringsHeight(int h) { m_stringsHeight = h; }
+    Q_INVOKABLE void setStringsEditing(bool on) { m_stringsEditing = on; }
+    Q_INVOKABLE bool saveString(int index, const QString &name, const QString &text); // -1: a new one
+    Q_INVOKABLE bool removeString(int index);
+    Q_INVOKABLE void useString(int index, bool search); // into the game's search, or the field that has the cursor
 
     Q_INVOKABLE void closePanel();
     Q_INVOKABLE void openInBrowser();
@@ -146,6 +164,8 @@ signals:
     void surveyChanged();
     void rewardsChanged();
     void welcomeChanged();
+    void stringsChanged();
+    void stringsEdited();
     void leaguesChanged();
     void notify(const QString &text);
 private:
@@ -165,6 +185,7 @@ private:
     void updateSurvey() { if (m_corruptions.isEmpty()) updatePairs(); else updateCorruptions(); }
     void updateListings();
     void placeScale(const QRect &game);
+    void pasteWhenReady(bool search, int tries);
     QString bindHotkeys();                       // returns a problem to show, or nothing
     const Price *priceOf(const Item &item) const;
     enum class Scan { Hotkey, Refresh, Watch };
@@ -209,6 +230,10 @@ private:
     QString m_itemText, m_settingsNote, m_historyUnit;
     QRect m_settingsArea, m_gameArea;
     bool m_welcomed = false;
+    SavedStrings m_strings;
+    QRect m_stringsArea;
+    int m_stringsHeight = 0;
+    bool m_stringsVisible = false, m_stringsEditing = false;
     int m_settingsHeight = 0;
     bool m_settingsVisible = false, m_rebuild = false, m_research = false;
     QVariantMap m_itemInfo;

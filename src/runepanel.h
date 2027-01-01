@@ -48,6 +48,8 @@ public:
     static int gemLevel(const QString &raw);
     static bool parseLine(const QString &text, int *qty, QString *rest);
 private:
+    static QVector<RewardRow> linesAtScreenEdge(const QImage &image, int uiHeight);
+    void readRewards(QVector<RewardRow> &rows, const QImage &image, int uiHeight, const NameMatcher &names);
     QVector<RewardRow> readEssences(const QImage &image, int uiHeight, const NameMatcher &names);
     std::vector<std::unique_ptr<tesseract::TessBaseAPI>> m_engines;
     bool m_ready = false;

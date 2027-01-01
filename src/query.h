@@ -16,6 +16,8 @@ struct Filter {
     QVector<int> tiers;          // of the modifiers behind this line, best first
     double goodness = -1;        // 0..1 roll quality
     int parts = 0;               // a total: how many of the following lines it consists of
+    bool craft = false;          // a modifier worth paying for on a base: ticked by "Search base"
+    bool craftOnly = false;      // listed only then, because a total covers it otherwise
     bool part = false, open = false; // one of those lines; whether they are shown
     double boundMax = 0;         // Property: optional upper bound (0 = none)
 };

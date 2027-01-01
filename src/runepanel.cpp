@@ -121,6 +121,9 @@ Gray toGray(const QImage &src)
 
 // Distance between two rows of the panel, as a share of the UI height.
 static constexpr double kRowPitch = 0.0438;
+// Where the strips end when the panel is open at the left edge of the screen, just inside their right edge
+// (0.4993 to 0.5009 measured at 1080, 1392 and 1408).
+static constexpr double kStripsRight = 0.4990;
 
 // The text lines on strips that span L to R.
 static QVector<RewardRow> linesAt(const Gray &g, double H, int L, int R)
@@ -292,6 +295,13 @@ QVector<RewardRow> RunePanelReader::findLines(const QImage &image, int uiHeight)
         if (even > bestEven && (chosen || even >= 2 || (even > 0 && rows.isEmpty()))) { bestEven = even; rows = lines; }
     }
     return rows;
+}
+
+QVector<RewardRow> RunePanelReader::linesAtScreenEdge(const QImage &image, int uiHeight)
+{
+    const int right = int(std::lround(uiHeight * kStripsRight));
+    if (image.isNull() || uiHeight < 400 || right >= image.width()) return {};
+    return linesAt(toGray(image), uiHeight, right - int(std::lround(uiHeight * 0.455)), right);
 }
 
 // ---------------------------------------------------------------- OCR
@@ -470,11 +480,74 @@ QVector<RewardRow> RunePanelReader::readEssences(const QImage &image, int uiHeig
     return rows;
 }
 
+static QImage brightened(const QImage &source, double gain)
+{
+    QImage out = source.convertToFormat(QImage::Format_RGB32);
+    uchar table[256];
+    for (int i = 0; i < 256; ++i) table[i] = uchar(std::min(255, int(i * gain)));
+    for (int y = 0; y < out.height(); ++y) {
+        auto *line = reinterpret_cast<QRgb *>(out.scanLine(y));
+        for (int x = 0; x < out.width(); ++x) line[x] = qRgb(table[qRed(line[x])], table[qGreen(line[x])], table[qBlue(line[x])]);
+    }
+    return out;
+}
+
+// How bright the paper behind the recognised rows is.
+static int paperLevel(const QImage &image, const QVector<RewardRow> &rows)
+{
+    std::vector<int> values;
+    for (const RewardRow &r : rows) {
+        if (r.name.isEmpty()) continue;
+        const QRect box = r.rect & image.rect();
+        for (int y = box.top(); y <= box.bottom(); y += 2) for (int x = box.left(); x <= box.right(); x += 3) values.push_back(qGray(image.pixel(x, y)));
+    }
+    if (values.empty()) return 0;
+    std::nth_element(values.begin(), values.begin() + values.size() * 3 / 4, values.end());
+    return values[values.size() * 3 / 4];
+}
+
 QVector<RewardRow> RunePanelReader::read(const QImage &image, int uiHeight, const NameMatcher &names)
 {
-    if (const auto essences = readEssences(image, uiHeight, names); !essences.isEmpty()) return essences;
-    QVector<RewardRow> rows = findLines(image, uiHeight);
-    if (rows.isEmpty() || !m_ready) return {};
+    const auto count = [](const QVector<RewardRow> &rows) { return std::count_if(rows.begin(), rows.end(), [](const RewardRow &r) { return !r.name.isEmpty(); }); };
+    // The game can show the panel much darker than usual. Judging its paper by fixed limits fails then,
+    // so bring dark ones back to normal brightness.
+    const auto rewards = [&](const QImage &part, bool atScreenEdge) {
+        QVector<RewardRow> best;
+        qsizetype most = -1;
+        for (const double gain : {1.0, 1.6, 2.5}) {
+            const QImage bright = gain == 1.0 ? part : brightened(part, gain);
+            QVector<RewardRow> rows = findLines(bright, uiHeight);
+            const bool expected = !rows.isEmpty() && std::abs(rows.first().panelRight - uiHeight * kStripsRight) < uiHeight * 0.006;
+            readRewards(rows, bright, uiHeight, names);
+            // With a short list, the empty parchment below it can pass for the strips. So look where they should be, too.
+            if (atScreenEdge && !expected) {
+                QVector<RewardRow> there = linesAtScreenEdge(bright, uiHeight);
+                readRewards(there, bright, uiHeight, names);
+                if (count(there) > count(rows)) rows = there;
+            }
+            const qsizetype named = count(rows);
+            if (named > most) { most = named; best = rows; }
+            if (named && paperLevel(bright, rows) >= 150) break;
+        }
+        return best;
+    };
+    const auto essences = readEssences(image, uiHeight, names);
+    // The panel opens at the left edge of the screen. Looking only there keeps the scenery beside it, which can
+    // look like paper, out of the picture.
+    const int side = int(uiHeight * 0.56);
+    if (image.width() > side * 1.5) {
+        const QVector<RewardRow> rows = rewards(image.copy(0, 0, side, image.height()), true);
+        // With essence labels around, a single name could be one of those. A quantity in front of it says it's a reward.
+        const bool reward = std::any_of(rows.begin(), rows.end(), [](const RewardRow &r) { return !r.name.isEmpty() && r.qtyClear && !r.name.contains(QLatin1String("Essence")); });
+        if (count(rows) >= (essences.isEmpty() || reward ? 1 : 2)) return rows;
+    }
+    return essences.isEmpty() ? rewards(image, false) : essences;
+}
+
+void RunePanelReader::readRewards(QVector<RewardRow> &rows, const QImage &image, int uiHeight, const NameMatcher &names)
+{
+    if (!m_ready) rows.clear();
+    if (rows.isEmpty()) return;
     RewardRow *data = rows.data();
     const int count = int(rows.size());
     std::atomic<int> next{0};
@@ -485,13 +558,16 @@ QVector<RewardRow> RunePanelReader::read(const QImage &image, int uiHeight, cons
                 RewardRow &row = data[i];
                 // One size reads ~98% of names. A digit is easier to get wrong and changes the price, so a
                 // quantity needs two reads at different sizes that agree.
-                static constexpr struct { double letters; tesseract::PageSegMode mode; } attempts[] = {
+                // The strip's dark lower edge, if it is in the picture, can hide a thin "1": then try without it.
+                static constexpr struct { double letters; tesseract::PageSegMode mode; double trim = 0; } attempts[] = {
                     {2.1, tesseract::PSM_SINGLE_LINE}, {2.7, tesseract::PSM_SINGLE_LINE},
+                    {2.1, tesseract::PSM_SINGLE_LINE, 0.003}, {2.7, tesseract::PSM_SINGLE_LINE, 0.003},
                     {1.6, tesseract::PSM_SINGLE_LINE}, {2.1, tesseract::PSM_RAW_LINE}};
                 std::map<int, int> votes; // quantity -> reads
-                for (const auto &[letters, mode] : attempts) {
+                for (const auto &[letters, mode, trim] : attempts) {
+                    if (trim > 0 && row.name.isEmpty()) continue; // only the quantity is worth another look
                     api->SetPageSegMode(mode);
-                    const QImage line = prepareLine(image, row.rect, uiHeight, letters);
+                    const QImage line = prepareLine(image, row.rect.adjusted(0, 0, 0, -int(std::lround(uiHeight * trim))), uiHeight, letters);
                     api->SetImage(line.constBits(), line.width(), line.height(), 1, int(line.bytesPerLine()));
                     api->SetSourceResolution(300);
                     char *text = api->GetUTF8Text();
@@ -522,5 +598,4 @@ QVector<RewardRow> RunePanelReader::read(const QImage &image, int uiHeight, cons
         });
     }
     for (auto &t : pool) t.join();
-    return rows;
 }

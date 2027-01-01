@@ -13,6 +13,7 @@
     <file>qml/ModMarks.qml</file>
     <file>qml/HistoryChart.qml</file>
     <file>qml/SettingsPanel.qml</file>
+    <file>qml/StringsPanel.qml</file>
     <file>qml/RewardLabels.qml</file>
     <file>qml/Welcome.qml</file>
     <file>data/stats.ndjson</file>

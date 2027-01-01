@@ -58,7 +58,7 @@ Window {
             Keys.onPressed: event => {
                 event.accepted = true
                 if ([Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta, Qt.Key_AltGr].includes(event.key)) return
-                if (event.key === Qt.Key_Escape || app.setHotkey(keyRow.name, event.key, event.modifiers)) { focus = false; app.releaseKeyboard() }
+                if ((event.key === Qt.Key_Escape && event.modifiers === Qt.NoModifier) || app.setHotkey(keyRow.name, event.key, event.modifiers, event.nativeScanCode)) { focus = false; app.releaseKeyboard() }
             }
         }
     }
@@ -134,9 +134,10 @@ Window {
             spacing: Theme.px(4)
             KeyRow { title: "Price check"; name: "price" }
             KeyRow { title: "Expedition, essences"; name: "expedition" }
+            KeyRow { title: "Saved strings"; name: "strings" }
             KeyRow { title: "Settings"; name: "settings" }
         }
         Hint { visible: app.settingsNote !== ""; text: app.settingsNote; color: Theme.warn }
-        Hint { text: "Saved automatically." }
+        Hint { text: "Saved automatically. Shortcuts of your desktop, such as Alt+Tab, can't be used here." }
     }
 }

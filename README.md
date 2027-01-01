@@ -6,6 +6,7 @@ A small, native Path of Exile 2 price checker for Linux. Hover an item, press a 
 |---|---|
 | `Ctrl+D` | Price check the item under the cursor |
 | `Ctrl+E` | Price every reward in the expedition "Runeshape Combinations" panel, or the essences on an imprisoned monster you point at (press again to hide) |
+| `Ctrl+Shift+F` | Your saved strings, such as regexes for rolling maps |
 | `Ctrl+Shift+D`, or ⚙ in the price panel | Settings |
 | `Esc`, or click elsewhere | Close |
 
@@ -15,6 +16,12 @@ In the price panel, click a stat to include or exclude it. Scroll over a number 
 The search repeats by itself.
 The badges show each modifier's tier, T1 being the best; totals show the tiers of the modifiers they consist of.
 A total such as "total Elemental Resistance" unfolds with a click on ▾, to search for single resistances instead.
+
+### Saved strings
+
+Open the list with `Ctrl+Shift+F` and add a name and a text. With your stash or a shop open, click a string to put it in
+the search: the app presses `Ctrl+F` and `Ctrl+V` for you. "Paste" only presses `Ctrl+V`, for any other field that has the
+cursor. The string stays in the clipboard. They are kept in `~/.config/poe2-gig-trade/strings.json`.
 
 ## Install
 
@@ -60,17 +67,24 @@ saved to `~/.config/poe2-gig-trade/config.json`. If you edit that file by hand, 
 | Listings to search | `listing` | `securable` instant buyout, `available` plus in-person, `any` includes offline |
 | Search below my rolls by | `searchRangePercent` | 0 to 50 |
 | Tell me when to convert currency | `convertAlerts` | `true` or `false` |
-| Hotkeys | `priceKey`, `expeditionKey`, `settingsKey` | Active only in the game |
+| Hotkeys | `priceKey`, `expeditionKey`, `stringsKey`, `settingsKey` | Active only in the game. Nearly any key works; keys you type with need `Ctrl` or `Alt`. The file uses X11 key names: `Ctrl+Tab`, `Alt+space`, `Ctrl+Prior` (Page Up) |
 
 ## Where prices come from
 
 - **Official trade site** (`pathofexile.com/api/trade2`): rares, uniques, gems, maps and bases. The headline price is the
   median of the ten cheapest listings, because the very cheapest are often bait.
+- **If `Ctrl+E` finds nothing**, the screenshot it looked at is kept in `~/.cache/poe2-gig-trade/last-miss.png` (never sent
+  anywhere).
 - **Expedition gems** also come from the trade site, because poe.ninja doesn't list them. They fill in one by one in the
   background, so price checks keep priority, and are remembered for two hours. "Skill: X" without a level shows "under"
   the level 20 price.
 - **poe.ninja**: currency, runes, uncut gems and other stackables, all other expedition rewards, and a reference price for
   uniques. Refreshed every 30 minutes. The trade site's bulk exchange requires a login, so it isn't used.
+
+## Bases
+
+On magic items, **Search base** looks for the same base at your item level or higher, magic only, with the good
+modifiers it has (tier 1 or 2). Untick those to price the bare base. Click it again to go back to the normal search.
 
 ## Jewels
 

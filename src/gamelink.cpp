@@ -2,6 +2,7 @@
 #include <QHash>
 #include <QImage>
 #include <QSocketNotifier>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QVector>
 
@@ -11,6 +12,7 @@
 #include <X11/extensions/XInput2.h>
 #include <X11/extensions/XTest.h>
 #include <X11/keysym.h>
+#include <X11/XKBlib.h>
 #undef Bool
 #undef None
 #undef KeyPress
@@ -31,7 +33,17 @@ struct GameLinkPrivate {
     QString title;
     QVector<Hotkey> keys;
     KeyCode escape = 0;
+    QTimer *release = nullptr;                   // runs while a copy or paste waits for keys to be let go
+    QVector<KeySym> chord;                       // what to press together with Ctrl, one after the other
+    QElapsedTimer waited;
 };
+
+static bool isDown(Display *dpy, std::initializer_list<KeySym> syms)
+{
+    char held[32];
+    XQueryKeymap(dpy, held);
+    return std::any_of(syms.begin(), syms.end(), [&](KeySym s) { const KeyCode c = XKeysymToKeycode(dpy, s); return c && (held[c / 8] >> (c % 8) & 1); });
+}
 
 static int s_lastError = 0;
 static int onError(Display *, XErrorEvent *e) { s_lastError = e->error_code; return 0; }
@@ -63,6 +75,13 @@ GameLink::GameLink(const QString &title, QObject *parent) : QObject(parent), d(n
     connect(poll, &QTimer::timeout, this, &GameLink::process);
     poll->start(500);
     QTimer::singleShot(0, this, &GameLink::rescan);
+    d->release = new QTimer(this);
+    d->release->setInterval(5);
+    connect(d->release, &QTimer::timeout, this, [this] {
+        if (isDown(d->dpy, {XK_Shift_L, XK_Shift_R, XK_c, XK_f, XK_v}) && d->waited.elapsed() < 2000) return;
+        d->release->stop();
+        sendKeys();
+    });
 }
 
 GameLink::~GameLink()
@@ -74,6 +93,50 @@ GameLink::~GameLink()
 bool GameLink::isValid() const { return d->dpy; }
 bool GameLink::gameFound() const { return d->game; }
 
+// X's names are case-sensitive ("Tab", "space"); the config file can be edited by hand.
+static KeySym symOf(const QString &name)
+{
+    const QString lower = name.toLower();
+    if (name.size() == 1) return XStringToKeysym(lower.toLatin1().constData());
+    for (const QString &n : {name, lower, lower.left(1).toUpper() + lower.mid(1)})
+        if (const KeySym s = XStringToKeysym(n.toLatin1().constData())) return s;
+    return NoSymbol;
+}
+
+QString GameLink::keyName(int keycode) const
+{
+    if (!d->dpy || keycode < 8 || keycode > 255) return {};
+    // Without modifiers: Shift+1 is the key "1", not "!", and Shift+Tab is still Tab.
+    const KeySym s = XkbKeycodeToKeysym(d->dpy, KeyCode(keycode), 0, 0);
+    if (!s || IsModifierKey(s)) return {};
+    const QString name = QString::fromLatin1(XKeysymToString(s));
+    return name.size() == 1 ? name.toUpper() : name;
+}
+
+bool GameLink::isTypingKey(const QString &name)
+{
+    const KeySym s = symOf(name);
+    return s < 0xff00 || (s >= 0x01000000 && s < 0x01110000) || s == XK_Return || s == XK_BackSpace || s == XK_Delete || IsKeypadKey(s);
+}
+
+QString GameLink::label(const QString &combo)
+{
+    static const QHash<KeySym, QString> names{
+        {XK_space, u"Space"_s}, {XK_Return, u"Enter"_s}, {XK_BackSpace, u"Backspace"_s}, {XK_Prior, u"Page Up"_s}, {XK_Next, u"Page Down"_s},
+        {XK_Print, u"Print"_s}, {XK_KP_Insert, u"Num 0"_s}, {XK_KP_End, u"Num 1"_s}, {XK_KP_Down, u"Num 2"_s}, {XK_KP_Next, u"Num 3"_s},
+        {XK_KP_Left, u"Num 4"_s}, {XK_KP_Begin, u"Num 5"_s}, {XK_KP_Right, u"Num 6"_s}, {XK_KP_Home, u"Num 7"_s}, {XK_KP_Up, u"Num 8"_s},
+        {XK_KP_Prior, u"Num 9"_s}, {XK_KP_Delete, u"Num ."_s}, {XK_KP_Enter, u"Num Enter"_s}, {XK_KP_Add, u"Num +"_s},
+        {XK_KP_Subtract, u"Num -"_s}, {XK_KP_Multiply, u"Num *"_s}, {XK_KP_Divide, u"Num /"_s}};
+    QStringList parts = combo.split(u'+', Qt::SkipEmptyParts);
+    if (parts.isEmpty()) return combo;
+    QString &key = parts.last();
+    const KeySym s = symOf(key);
+    if (names.contains(s)) key = names[s];
+    else if (s > 0x20 && s < 0x100) key = QString(QChar(ushort(s))).toUpper(); // these are Latin-1
+    else key.replace(u'_', u' ');
+    return parts.join(u'+');
+}
+
 bool GameLink::addHotkey(const QString &name, const QString &combo)
 {
     if (!d->dpy) return false;
@@ -84,7 +147,7 @@ bool GameLink::addHotkey(const QString &name, const QString &combo)
         else if (!p.compare("alt"_L1, Qt::CaseInsensitive)) k.mods |= Mod1Mask;
         else if (!p.compare("shift"_L1, Qt::CaseInsensitive)) k.mods |= ShiftMask;
         else {
-            KeySym s = XStringToKeysym(p.size() == 1 ? p.toLower().toLatin1().constData() : p.toLatin1().constData());
+            const KeySym s = symOf(p);
             k.code = s ? XKeysymToKeycode(d->dpy, s) : 0;
         }
     }
@@ -214,25 +277,51 @@ void GameLink::requestInputPermission()
 
 void GameLink::copyItem()
 {
-    if (!d->dpy) return;
+    if (!d->dpy || d->release->isActive()) return;
+    // With a hotkey like Ctrl+Shift+G or Alt+C the game would see Ctrl+Shift+C, or no new press of C at all.
+    // Releasing the keys for the user doesn't work: KWin ignores that for keys held on the real keyboard.
+    if (!isDown(d->dpy, {XK_Shift_L, XK_Shift_R, XK_c})) { d->chord = {XK_c}; sendKeys(); return; }
+    d->chord = {XK_c};
+    d->waited.start();
+    d->release->start();
+}
+
+void GameLink::paste(bool search)
+{
+    if (!d->dpy || d->release->isActive()) return;
+    d->chord = search ? QVector<KeySym>{XK_f, XK_v} : QVector<KeySym>{XK_v};
+    d->waited.start();
+    d->release->start();
+}
+
+void GameLink::sendKeys()
+{
     // Our passive grab turned active on the key press; release it or the game never sees Ctrl+C.
     XUngrabKeyboard(d->dpy, CurrentTime);
-    char held[32];
-    XQueryKeymap(d->dpy, held);
-    auto down = [&](KeySym s) { const KeyCode c = XKeysymToKeycode(d->dpy, s); return c && (held[c / 8] >> (c % 8) & 1); };
     auto key = [&](KeySym s, bool press) { XTestFakeKeyEvent(d->dpy, XKeysymToKeycode(d->dpy, s), press, CurrentTime); };
     // Only Ctrl+C. Alt must stay untouched: it is also the game's "pin popups" key, and pressing it
     // leaves the item's tooltip stuck on screen.
-    const bool ctrl = down(XK_Control_L) || down(XK_Control_R);
+    const bool ctrl = isDown(d->dpy, {XK_Control_L, XK_Control_R});
     if (!ctrl) key(XK_Control_L, true);
-    key(XK_c, true);
-    key(XK_c, false);
+    const KeySym first = d->chord.first();
+    key(first, true);
+    key(first, false);
     XFlush(d->dpy);
+    if (d->chord.size() > 1) {
+        // The search field needs a frame or two to take the focus. Nothing may be pasted into another window.
+        QTimer::singleShot(80, this, [this, ctrl] {
+            if (gameActive()) for (const bool press : {true, false}) XTestFakeKeyEvent(d->dpy, XKeysymToKeycode(d->dpy, d->chord.last()), press, CurrentTime);
+            if (!ctrl) QTimer::singleShot(20, this, [this] { XTestFakeKeyEvent(d->dpy, XKeysymToKeycode(d->dpy, XK_Control_L), False, CurrentTime); XFlush(d->dpy); });
+            XFlush(d->dpy);
+        });
+        return;
+    }
     // The game drops a release that follows the press too closely, which would leave Ctrl held down.
     if (!ctrl) QTimer::singleShot(20, this, [this] {
         XTestFakeKeyEvent(d->dpy, XKeysymToKeycode(d->dpy, XK_Control_L), False, CurrentTime);
         XFlush(d->dpy);
     });
+    if (first == XK_c) emit copySent();
 }
 
 void GameLink::watchDismiss(bool on)
@@ -286,6 +375,7 @@ void GameLink::process()
         } else if (e.type == 2 /* KeyPress */) {
             const unsigned mods = e.xkey.state & (ControlMask | Mod1Mask | ShiftMask);
             if (d->watching && e.xkey.keycode == d->escape && !mods) { emit escapePressed(); continue; }
+            if (d->release->isActive()) continue; // the key repeats while it is held
             for (const Hotkey &k : std::as_const(d->keys))
                 if (k.code == e.xkey.keycode && k.mods == mods) { emit hotkey(k.name); break; }
         } else if (e.type == GenericEvent && e.xcookie.extension == d->xi && XGetEventData(d->dpy, &e.xcookie)) {

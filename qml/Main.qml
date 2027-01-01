@@ -4,6 +4,7 @@ import QtQuick
 QtObject {
     property var price: PricePanel {}
     property var settings: SettingsPanel {}
+    property var strings: StringsPanel {}
     property var rewards: RewardLabels {}
     property var welcome: Welcome {}
 }

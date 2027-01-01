@@ -113,6 +113,9 @@ SearchSpec buildSearch(const Item &item, double range)
 
     // --- what kind of item to look for
     const bool baseMatters = normal || endgame || item.unidentified || item.category == "Charm"_L1 || item.category == "Sanctum Relic"_L1 || item.category == "Flask"_L1;
+    // One click for what the item is worth to a crafter: FilterModel ticks the base, the item level and its good modifiers.
+    const bool craftable = magic && !baseMatters && !jewel && !item.corrupted && !item.mirrored && item.ilvl;
+    if (craftable) toggle(u"craft"_s, u"Search base"_s, false);
     if (!unique) toggle(u"base"_s, item.base, baseMatters);
     if (item.category == "Map"_L1 && item.tier) prop(u"map_filters"_s, u"map_tier"_s, u"Waystone tier"_s, item.tier, true, false, true), out.last().boundMax = item.tier;
     if (item.unidentified) toggle(u"unidentified"_s, u"Unidentified"_s, true);
@@ -144,7 +147,7 @@ SearchSpec buildSearch(const Item &item, double range)
 
     // --- modifiers: merge identical stats
     struct Merged { Mod mod; bool used = false; QVector<int> tiers; };
-    QVector<Merged> mods;
+    QVector<Merged> mods, inTotals;
     const auto mark = [](Filter &f, const QVector<int> &tiers) {
         f.tiers << tiers;
         std::sort(f.tiers.begin(), f.tiers.end());
@@ -155,14 +158,15 @@ SearchSpec buildSearch(const Item &item, double range)
         // Local modifiers are part of a total above; show there what it is made of.
         if (!unique && !endgame && ((item.isWeapon() && localWeapon.contains(m.stat.ref)) || (item.isArmour() && localArmour.contains(m.stat.ref))))
             for (Filter &f : out) if (f.kind == Filter::Property && feeds(m.stat.ref, f.key)) mark(f, tiers);
-        if (!unique && !endgame && item.isWeapon() && localWeapon.contains(m.stat.ref)) continue;
-        if (!unique && !endgame && item.isArmour() && localArmour.contains(m.stat.ref)) continue;
+        const bool inTotal = !unique && !endgame && ((item.isWeapon() && localWeapon.contains(m.stat.ref)) || (item.isArmour() && localArmour.contains(m.stat.ref)));
+        if (inTotal && (!craftable || m.type == "implicit"_L1 || m.type == "rune"_L1 || m.type == "enchant"_L1)) continue;
         // Fractured/desecrated/crafted mods are searched as the plain modifier where one exists.
         Mod mod = m;
         QString type = mod.type;
         if ((type == "fractured"_L1 || type == "desecrated"_L1 || type == "crafted"_L1) && mod.stat.ids.contains(u"explicit"_s)) type = u"explicit"_s;
         if (!mod.stat.ids.contains(type)) type = mod.stat.ids.contains(u"sanctum"_s) ? u"sanctum"_s : u"explicit"_s;
         mod.type = type;
+        if (inTotal) { inTotals << Merged{mod, false, tiers}; continue; }
         auto same = std::find_if(mods.begin(), mods.end(), [&](const Merged &x) {
             return x.mod.stat.ref == mod.stat.ref && x.mod.type == type && x.mod.hasRoll && mod.hasRoll && !mod.stat.option && x.mod.matcher.negate == mod.matcher.negate; });
         if (same == mods.end()) { mods << Merged{mod, false, tiers}; continue; }
@@ -182,6 +186,8 @@ SearchSpec buildSearch(const Item &item, double range)
         f.ids = m.stat.ids.value(m.type);
         if (f.ids.isEmpty()) return f;
         if (m.type != "explicit"_L1) f.tag = m.type;
+        // Tiers below the second are what one rolls over, not what one buys.
+        f.craft = craftable && m.type == "explicit"_L1 && m.tier <= 2;
         mark(f, x.tiers);
         if (m.stat.option && m.matcher.value)
             for (QString &id : f.ids) if (!id.contains(u'|')) id += u'|' + QString::number(int(*m.matcher.value));
@@ -262,6 +268,12 @@ SearchSpec buildSearch(const Item &item, double range)
         out << f;
     }
 
+    for (const Merged &x : std::as_const(inTotals)) {
+        Filter f = line(x);
+        f.craftOnly = true;
+        if (!f.ids.isEmpty()) out << f;
+    }
+
     auto stats = [&] { QVector<Filter *> v; for (Filter &f : out) if (f.kind == Filter::StatFilter) v << &f; return v; };
     auto anyOn = [&] { return std::any_of(out.begin(), out.end(), [](const Filter &f) { return f.enabled && f.kind != Filter::Toggle; }); };
     if (unique) {
@@ -275,7 +287,7 @@ SearchSpec buildSearch(const Item &item, double range)
     } else if (!normal && item.category != "Map"_L1 && !anyOn()) {
         // Nothing stood out: search for the item's explicit mods instead of "any ring".
         int left = 3;
-        for (Filter *f : stats()) if (left && !f->part && !isFiller(f->label) && f->tag != "implicit"_L1 && f->tag != "rune"_L1 && f->tag != "skill"_L1) { f->enabled = true; --left; }
+        for (Filter *f : stats()) if (left && !f->part && !f->craftOnly && !isFiller(f->label) && f->tag != "implicit"_L1 && f->tag != "rune"_L1 && f->tag != "skill"_L1) { f->enabled = true; --left; }
     }
 
     // --- jewels: there is hardly ever one with the same modifiers, so look for those that share all but one
@@ -306,7 +318,7 @@ QJsonObject SearchSpec::toJson() const
     QJsonArray andFilters, statGroups;
     QJsonObject query;
     const bool unique = item.rarity == "Unique"_L1;
-    bool useBase = unique || item.tradeCategory.isEmpty(), wantCorrupted = false;
+    bool useBase = unique || item.tradeCategory.isEmpty(), wantCorrupted = false, craft = false;
     int ticked = 0, match = 0;
     for (const Filter &f : filters) {
         if (f.kind == Filter::StatFilter && f.enabled) ++ticked;
@@ -319,6 +331,7 @@ QJsonObject SearchSpec::toJson() const
         if (f.kind == Filter::Toggle) {
             if (!f.enabled) continue;
             if (f.key == "base"_L1) useBase = true;
+            else if (f.key == "craft"_L1) craft = true;
             else if (f.key == "corrupted"_L1) wantCorrupted = true;
             else if (f.key == "unidentified"_L1) option(u"misc_filters"_s, u"identified"_s, u"false"_s);
             else if (f.key == "mirrored"_L1) option(u"misc_filters"_s, u"mirrored"_s, u"true"_s);
@@ -352,7 +365,7 @@ QJsonObject SearchSpec::toJson() const
     else if (!item.tradeCategory.isEmpty()) option(u"type_filters"_s, u"category"_s, item.tradeCategory);
     if (!item.tradeCategory.isEmpty() && item.rarity != "Currency"_L1 && !(brief && unique))
         option(u"type_filters"_s, u"rarity"_s, unique ? u"unique"_s : item.rarity == "Normal"_L1 ? u"normal"_s
-                                                : item.category == "Jewel"_L1 && item.rarity == "Magic"_L1 ? u"magic"_s : u"nonunique"_s);
+                                                : craft || (item.category == "Jewel"_L1 && item.rarity == "Magic"_L1) ? u"magic"_s : u"nonunique"_s);
     if (!item.tradeCategory.isEmpty() || item.isGem()) {
         // A clean item is not worth what a corrupted one is; the reverse is a fair comparison.
         if (corrupted) option(u"misc_filters"_s, u"corrupted"_s, *corrupted ? u"true"_s : u"false"_s);
@@ -361,6 +374,7 @@ QJsonObject SearchSpec::toJson() const
     }
     if (!item.tradeCategory.isEmpty() && !unique && !item.mirrored) option(u"misc_filters"_s, u"mirrored"_s, u"false"_s);
     if (!brief) option(u"trade_filters"_s, u"collapse"_s, u"true"_s);
+    if (craft && !item.fractured) option(u"misc_filters"_s, u"fractured_item"_s, u"false"_s);
     if (minSockets) groups[u"equipment_filters"_s][u"rune_sockets"_s] = QJsonObject{{"min"_L1, minSockets}};
     if (!withCorruption.isEmpty()) {
         QJsonArray list;

@@ -24,7 +24,7 @@ Window {
             anchors.centerIn: parent
             spacing: Theme.px(24)
             Repeater {
-                model: [{ key: "price", text: "Price check" }, { key: "expedition", text: "Expedition, essences" }, { key: "settings", text: "Settings" }]
+                model: [{ key: "price", text: "Price check" }, { key: "expedition", text: "Expedition, essences" }, { key: "strings", text: "Saved strings" }, { key: "settings", text: "Settings" }]
                 delegate: Row {
                     spacing: Theme.px(8)
                     Rectangle {

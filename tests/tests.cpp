@@ -1,8 +1,10 @@
 #include "app.h"
+#include "gamelink.h"
 #include "gamefont.h"
 #include "modinfo.h"
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPainter>
 #include <QSignalSpy>
 #include <QtTest>
 
@@ -102,6 +104,116 @@ private slots:
         QVERIFY(!m.filters[total + 1].enabled && m.filters[total].enabled);
         m.nudge(total + 2, 1);                  // changing a number selects it as well
         QVERIFY(m.filters[total + 2].enabled && !m.filters[total].enabled);
+    }
+    void unreadableQuantityCanBeBest()
+    {
+        App app;
+        app.prices().loadFile(R"({"core":{"primary":"divine","rates":{"exalted":300}},"items":[{"id":"exalted","name":"Exalted Orb"}],"lines":[{"id":"exalted","primaryValue":0.0033}]})", u"Currency"_s);
+        RewardRow a, b;
+        a.name = u"Divine Orb"_s;
+        b.name = u"Exalted Orb"_s;
+        a.qtyClear = false;
+        b.qtyClear = true;
+        const auto rows = app.priceRewards({a, b});
+        QCOMPARE(rows.size(), 2);
+        QVERIFY(!rows[1].toMap()["price"_L1].toString().isEmpty());
+        QVERIFY(rows[0].toMap()["best"_L1].toBool());
+        QVERIFY(!rows[1].toMap()["best"_L1].toBool());
+    }
+    void darkPanel_data()
+    {
+        QTest::addColumn<double>("light");
+        for (const double l : {0.8, 0.6, 0.45}) QTest::newRow(qPrintable(QString::number(l))) << l;
+    }
+    void darkPanel()
+    {
+        QFETCH(double, light);
+        static RunePanelReader reader;
+        if (!reader.isReady()) QSKIP("Tesseract eng data is not installed");
+        NameMatcher m;
+        m.setNames(QString::fromUtf8(read(u"panels/names.txt"_s)).split(u'\n', Qt::SkipEmptyParts));
+        QImage image = QImage(QStringLiteral(TEST_DIR "/panels/dim-with-scenery-1392.png")).convertToFormat(QImage::Format_RGB32);
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x) { const QColor c = image.pixelColor(x, y); image.setPixel(x, y, qRgb(int(c.red() * light), int(c.green() * light), int(c.blue() * light))); }
+        const auto rows = reader.read(image, 1392, m);
+        QCOMPARE(std::count_if(rows.begin(), rows.end(), [](const RewardRow &r) { return !r.name.isEmpty(); }), 9);
+    }
+    void shortListOnBrightPanel()
+    {
+        // Two strips and a lot of empty parchment, which is light enough to be taken for strips itself.
+        static RunePanelReader reader;
+        if (!reader.isReady()) QSKIP("Tesseract eng data is not installed");
+        NameMatcher m;
+        m.setNames(QString::fromUtf8(read(u"panels/names.txt"_s)).split(u'\n', Qt::SkipEmptyParts));
+        const QImage source = QImage(QStringLiteral(TEST_DIR "/panels/short-list-bright-1080.png")).convertToFormat(QImage::Format_RGB32);
+        for (const double light : {0.7, 1.0, 1.3}) {
+            QImage image = source;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x) { const QColor c = image.pixelColor(x, y); image.setPixel(x, y, qRgb(std::min(255, int(c.red() * light)), std::min(255, int(c.green() * light)), std::min(255, int(c.blue() * light)))); }
+            QStringList got;
+            for (const RewardRow &r : reader.read(image, 1080, m)) if (!r.name.isEmpty()) got << r.name;
+            QCOMPARE(got, QStringList({u"Thaumaturgic Flux (Level 19)"_s, u"Orb of Chance"_s}));
+        }
+    }
+    void panelBesidePaper()
+    {
+        // The rest of the screen is full of what looks like more panels, nearer to white than the real one.
+        static RunePanelReader reader;
+        if (!reader.isReady()) QSKIP("Tesseract eng data is not installed");
+        NameMatcher m;
+        m.setNames(QString::fromUtf8(read(u"panels/names.txt"_s)).split(u'\n', Qt::SkipEmptyParts));
+        const QImage panel(QStringLiteral(TEST_DIR "/panels/scrollable-1392.png")), other(QStringLiteral(TEST_DIR "/panels/bright-1408.png"));
+        QImage screen(2560, 1392, QImage::Format_RGB32);
+        screen.fill(Qt::black);
+        {
+            QPainter p(&screen);
+            for (int x = 760; x < 2560; x += other.width()) for (int y = 0; y < 1392; y += other.height()) p.drawImage(x, y, other);
+            p.drawImage(0, 150, panel, 0, 0, 730, panel.height());
+        }
+        const auto rows = reader.read(screen, 1392, m);
+        QCOMPARE(std::count_if(rows.begin(), rows.end(), [](const RewardRow &r) { return !r.name.isEmpty() && r.rect.right() < 730; }), 11);
+    }
+    void searchBase()
+    {
+        const SearchSpec s = buildSearch(item(u"MagicItem"_s), 10);
+        QVERIFY(!s.filters[0].enabled);
+        QCOMPARE(s.filters[0].key, u"craft"_s);
+        const QJsonObject before = s.toJson();
+        SearchSpec now = s;
+        FilterModel m;
+        m.reset(s.filters);
+        m.toggle(0);
+        now.filters = m.filters;
+        const QJsonObject q = now.toJson()["query"_L1].toObject(), f = q["filters"_L1].toObject();
+        QCOMPARE(q["type"_L1].toString(), u"Temple Maul"_s);
+        QVERIFY(q["stats"_L1].toArray()[0]["filters"_L1].toArray().isEmpty() && q["stats"_L1].toArray().size() == 1);
+        QCOMPARE(f["type_filters"_L1]["filters"_L1]["rarity"_L1]["option"_L1].toString(), u"magic"_s);
+        QCOMPARE(f["type_filters"_L1]["filters"_L1]["ilvl"_L1]["min"_L1].toInt(), 32);
+        QVERIFY(!f.contains("equipment_filters"_L1)); // and none of its tier 7 and 8 modifiers
+        m.toggle(0);                             // and back
+        now.filters = m.filters;
+        QCOMPARE(now.toJson(), before);
+        // Good modifiers are kept, one by one: those in the DPS and in resistance totals too.
+        QString text = QString::fromUtf8(read(u"items/MagicItem.txt"_s));
+        text = text.left(text.indexOf(u"{ Prefix"_s)) + u"{ Prefix Modifier \"Merciless\" (Tier: 1) — Damage }\n175(170-179)% increased Physical Damage\n{ Suffix Modifier \"of the Volcano\" (Tier: 2) — Fire }\n+38(36-40)% to Fire Resistance\n"_s;
+        SearchSpec good = buildSearch(*ItemParser(stats, catalog).parse(text), 10);
+        m.reset(good.filters);
+        const auto shown = [&](int i) { return !m.data(m.index(i), FilterModel::HiddenRole).toBool(); };
+        int hidden = -1;
+        for (int i = 0; i < good.filters.size(); ++i) if (!shown(i)) { QCOMPARE(hidden, -1); hidden = i; }
+        QVERIFY(hidden > 0 && !good.filters[hidden].enabled && good.filters[hidden].label.contains(u"increased Physical Damage"_s));
+        m.toggle(0);
+        QVERIFY(shown(hidden));
+        good.filters = m.filters;
+        const auto mods = good.toJson()["query"_L1]["stats"_L1][0]["filters"_L1].toArray();
+        QCOMPARE(mods.size(), 2);
+        QSet<QString> mins;
+        for (const auto v : mods) { QVERIFY(v["id"_L1].toString().startsWith("explicit."_L1)); mins << QString::number(v["value"_L1]["min"_L1].toInt()); }
+        QCOMPARE(mins, (QSet<QString>{u"170"_s, u"36"_s})); // never below the tier
+        m.toggle(0);
+        QVERIFY(!shown(hidden));
+        for (const auto &n : {u"RareItem"_s, u"NormalItem"_s, u"RareJewelPlain"_s})
+            for (const Filter &x : buildSearch(item(n), 10).filters) QVERIFY(x.key != "craft"_L1);
     }
     void corruptions()
     {
@@ -394,6 +506,9 @@ private slots:
             QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_F, Qt::NoModifier));
             QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_E, Qt::ControlModifier));   // expedition's key
             QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_C, Qt::ControlModifier));   // the game's copy key
+            QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_V, Qt::ControlModifier));
+            QVERIFY(!app.setHotkey(u"price"_s, Qt::Key_G, Qt::MetaModifier | Qt::ControlModifier));
+            QVERIFY(app.setHotkey(u"settings"_s, Qt::Key_Backtab, Qt::ControlModifier | Qt::ShiftModifier));
             QVERIFY(app.setHotkey(u"expedition"_s, Qt::Key_F6, Qt::NoModifier));
         }
         Config c;
@@ -404,8 +519,51 @@ private slots:
         QVERIFY(!c.alerts);
         QCOMPARE(c.priceKey, u"Ctrl+Shift+G"_s);
         QCOMPARE(c.expeditionKey, u"F6"_s);
+        QCOMPARE(c.settingsKey, u"Ctrl+Shift+Tab"_s);
         QFile::remove(Config::path());
         QStandardPaths::setTestModeEnabled(false);
+    }
+    void savedStrings()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QFile::remove(SavedStrings::path());
+        const QString regex = uR"~("!(d el|lier|f el)" "m q.*(1[2-9]\d|2..)%"  "ö|\\")~"_s;
+        {
+            SavedStrings s;
+            s.load();
+            QVERIFY(s.all().isEmpty());
+            QVERIFY(s.put(-1, u"Maps"_s, regex + u"\r\n"_s));
+            QVERIFY(s.put(-1, QString(), u"a\nb"_s));
+            QVERIFY(!s.put(-1, u"empty"_s, u" \n"_s));
+            QVERIFY(!s.put(5, u"x"_s, u"x"_s));
+        }
+        SavedStrings s;
+        s.load();
+        QCOMPARE(s.all().size(), 2);
+        QCOMPARE(s.all()[0].text, regex);
+        QCOMPARE(s.all()[1].name, u"a b"_s);
+        QVERIFY(s.put(1, u"B"_s, u"c"_s) && s.remove(0) && !s.remove(1));
+        s.load();
+        QCOMPARE(s.all().size(), 1);
+        QCOMPARE(s.all()[0].text, u"c"_s);
+        // A broken file is set aside, not overwritten.
+        QFile f(SavedStrings::path());
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write("[{oops") > 0);
+        f.close();
+        s.load();
+        QVERIFY(s.all().isEmpty() && QFile::exists(SavedStrings::path() + u".broken"_s));
+        QFile::remove(SavedStrings::path() + u".broken"_s);
+        QStandardPaths::setTestModeEnabled(false);
+    }
+    void hotkeyNames()
+    {
+        QCOMPARE(GameLink::label(u"Ctrl+Prior"_s), u"Ctrl+Page Up"_s);
+        QCOMPARE(GameLink::label(u"Alt+space"_s), u"Alt+Space"_s);
+        QCOMPARE(GameLink::label(u"Ctrl+odiaeresis"_s), u"Ctrl+Ö"_s);
+        QCOMPARE(GameLink::label(u"Ctrl+grave"_s), u"Ctrl+`"_s);
+        QCOMPARE(GameLink::label(u"Ctrl+Shift+D"_s), u"Ctrl+Shift+D"_s);
+        for (const QString &k : {u"G"_s, u"1"_s, u"space"_s, u"Return"_s, u"odiaeresis"_s, u"KP_Add"_s, u"dead_circumflex"_s, u"Cyrillic_ef"_s}) QVERIFY2(GameLink::isTypingKey(k), qPrintable(k));
+        for (const QString &k : {u"Tab"_s, u"F6"_s, u"Pause"_s, u"Insert"_s, u"Home"_s}) QVERIFY2(!GameLink::isTypingKey(k), qPrintable(k));
     }
     void unzipping()
     {

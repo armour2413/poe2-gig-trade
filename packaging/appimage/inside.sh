@@ -19,4 +19,8 @@ linuxdeploy --appdir "$app" --desktop-file "$desktop" --plugin qt > /work/linuxd
 echo 'export OMP_THREAD_LIMIT=1' > "$app/apprun-hooks/poe2-gig-trade.sh"
 sed -i 's|^exec |source "$this_dir"/apprun-hooks/poe2-gig-trade.sh\nexec |' "$app/AppRun"
 
-ARCH=x86_64 appimagetool --no-appstream --runtime-file /opt/runtime "$app" /out/poe2-gig-trade-x86_64.AppImage > /work/appimagetool.log 2>&1 || { tail -30 /work/appimagetool.log; exit 1; }
+# Under another name first: the old one can't be written to while it is running, but it can be replaced.
+new=/out/.new.AppImage
+rm -f "$new"
+ARCH=x86_64 appimagetool --no-appstream --runtime-file /opt/runtime "$app" "$new" > /work/appimagetool.log 2>&1 || { tail -30 /work/appimagetool.log; exit 1; }
+mv -f "$new" /out/poe2-gig-trade-x86_64.AppImage

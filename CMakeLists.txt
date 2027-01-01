@@ -18,7 +18,7 @@ pkg_check_modules(XLIBS REQUIRED IMPORTED_TARGET x11 xtst xi)
 
 add_library(core STATIC
   src/app.cpp src/app.h src/capture.cpp src/capture.h src/gamelink.cpp src/gamelink.h
-  src/corruption.cpp src/corruption.h src/gamefont.cpp src/gamefont.h src/item.cpp src/item.h src/modinfo.cpp src/modinfo.h src/net.cpp src/net.h src/query.cpp src/query.h src/runepanel.cpp src/runepanel.h src/trend.cpp src/trend.h)
+  src/corruption.cpp src/corruption.h src/gamefont.cpp src/gamefont.h src/item.cpp src/item.h src/modinfo.cpp src/modinfo.h src/net.cpp src/net.h src/query.cpp src/query.h src/runepanel.cpp src/runepanel.h src/savedstrings.cpp src/savedstrings.h src/trend.cpp src/trend.h)
 target_include_directories(core PUBLIC src)
 target_compile_options(core PRIVATE -Wall -Wextra)
 target_link_libraries(core PUBLIC Qt6::Gui Qt6::Network Qt6::DBus Qt6::Quick PkgConfig::TESSERACT PkgConfig::XLIBS Threads::Threads ZLIB::ZLIB)

@@ -39,6 +39,7 @@ void Config::load()
     priceKey = o["priceKey"].toString(priceKey);
     expeditionKey = o["expeditionKey"].toString(expeditionKey);
     settingsKey = o["settingsKey"].toString(settingsKey);
+    stringsKey = o["stringsKey"].toString(stringsKey);
     if (const QString l = o["listing"].toString(); kListings.contains(l)) listing = l;
     if (const QString c = o["currency"].toString(); kCurrencies.contains(c)) currency = c;
     windowTitle = o["windowTitle"].toString(windowTitle);
@@ -51,7 +52,7 @@ void Config::save() const
     QDir().mkpath(QFileInfo(path()).path());
     QSaveFile f(path());
     if (!f.open(QIODevice::WriteOnly)) { qWarning("cannot write %s", qPrintable(path())); return; }
-    f.write(QJsonDocument(QJsonObject{{"league"_L1, league}, {"priceKey"_L1, priceKey}, {"expeditionKey"_L1, expeditionKey}, {"settingsKey"_L1, settingsKey}, {"listing"_L1, listing}, {"currency"_L1, currency},
+    f.write(QJsonDocument(QJsonObject{{"league"_L1, league}, {"priceKey"_L1, priceKey}, {"expeditionKey"_L1, expeditionKey}, {"settingsKey"_L1, settingsKey}, {"stringsKey"_L1, stringsKey}, {"listing"_L1, listing}, {"currency"_L1, currency},
                                       {"windowTitle"_L1, windowTitle}, {"searchRangePercent"_L1, range}, {"convertAlerts"_L1, alerts}}).toJson());
     f.commit();
 }
@@ -81,6 +82,7 @@ QVariant FilterModel::data(const QModelIndex &i, int role) const
     case PartsRole: return f.parts;
     case PartRole: return f.part;
     case OpenRole: return f.open;
+    case HiddenRole: return f.craftOnly && m_before.isEmpty();
     case KindRole: return int(f.kind);
     case ChipRole: return f.kind == Filter::Toggle || f.group == "type_filters"_L1 || f.key == "rune_sockets"_L1 || f.key == "match"_L1;
     }
@@ -89,7 +91,7 @@ QVariant FilterModel::data(const QModelIndex &i, int role) const
 
 QHash<int, QByteArray> FilterModel::roleNames() const
 {
-    return {{LabelRole, "label"}, {TagRole, "tag"}, {EnabledRole, "on"}, {HasValueRole, "hasValue"}, {BoundRole, "bound"}, {IsMinRole, "isMin"}, {GoodnessRole, "goodness"}, {TiersRole, "tiers"}, {PartsRole, "parts"}, {PartRole, "part"}, {OpenRole, "open"}, {KindRole, "kind"}, {ChipRole, "chip"}};
+    return {{LabelRole, "label"}, {TagRole, "tag"}, {EnabledRole, "on"}, {HasValueRole, "hasValue"}, {BoundRole, "bound"}, {IsMinRole, "isMin"}, {GoodnessRole, "goodness"}, {TiersRole, "tiers"}, {PartsRole, "parts"}, {PartRole, "part"}, {OpenRole, "open"}, {HiddenRole, "hidden"}, {KindRole, "kind"}, {ChipRole, "chip"}};
 }
 
 // A total and the modifiers it consists of are alternatives: choosing one side drops the other.
@@ -126,8 +128,25 @@ void FilterModel::unfold(int row)
 void FilterModel::toggle(int row)
 {
     if (row < 0 || row >= filters.size()) return;
-    enable(row, !filters[row].enabled);
+    if (filters[row].key == "craft"_L1) searchBase(!filters[row].enabled);
+    else enable(row, !filters[row].enabled);
     emit edited();
+}
+
+void FilterModel::searchBase(bool on)
+{
+    if (on) m_before.clear();
+    for (qsizetype i = 0; i < filters.size(); ++i) {
+        Filter &f = filters[i];
+        if (on) {
+            m_before << f.enabled;
+            f.enabled = f.key == "craft"_L1 || f.key == "base"_L1 || f.key == "ilvl"_L1 || f.craft;
+            // A total is ticked by its parts here, so they have to be seen.
+            if (f.part && f.craft) for (qsizetype t = i; t >= 0; --t) if (!filters[t].part) { for (qsizetype k = t + 1; k <= t + filters[t].parts; ++k) filters[k].open = true; filters[t].open = true; break; }
+        } else f.enabled = m_before.value(i);
+    }
+    if (!on) m_before.clear();
+    emit dataChanged(index(0), index(int(filters.size()) - 1));
 }
 
 void FilterModel::setBound(int row, const QString &text)
@@ -247,9 +266,14 @@ bool App::start(QString *error)
     m_game = std::make_unique<GameLink>(config.windowTitle);
     if (!m_game->isValid()) { *error = u"No X11 display. The game runs through XWayland, so DISPLAY must be set."_s; return false; }
     if (const QString problem = bindHotkeys(); !problem.isEmpty()) emit notify(problem);
+    m_strings.load();
+    emit stringsEdited();
     connect(m_game.get(), &GameLink::hotkey, this, &App::onHotkey);
+    connect(m_game.get(), &GameLink::copySent, this, [this] { if (m_waitingCopy) m_copyTimeout.start(900); });
     connect(m_game.get(), &GameLink::escapePressed, this, [this] { closeAll(); });
     connect(m_game.get(), &GameLink::clicked, this, [this](QPoint p) {
+        // While a string is being edited a click elsewhere, say to copy a regex from the browser, must not lose it.
+        if (m_stringsVisible && !m_stringsEditing && !QRect(m_stringsArea.topLeft(), QSize(m_stringsArea.width(), m_stringsHeight)).contains(p)) closeStrings();
         if (m_settingsVisible) {
             if (!QRect(m_settingsArea.topLeft(), QSize(m_settingsArea.width(), m_settingsHeight)).contains(p)) { closeSettings(); closePanel(); }
             return;
@@ -260,7 +284,7 @@ bool App::start(QString *error)
     connect(m_game.get(), &GameLink::gameDeactivated, this, [this] {
         // Switching away right after it appeared doesn't count as having read it.
         if (m_welcome.isActive()) endWelcome(m_welcome.remainingTime() < 4000);
-        if (m_keyboard) return; // that was us, taking the keyboard for a text field
+        if (m_keyboard || (m_stringsVisible && m_stringsEditing)) return; // that was us, taking the keyboard for a text field
         closeAll();
     });
     connect(m_game.get(), &GameLink::gameActivated, this, &App::welcome);
@@ -270,7 +294,9 @@ bool App::start(QString *error)
         if (!m_game->gameFound()) { endWelcome(false); closeAll(); return; }
         m_prices.refreshIfStale();
         welcome();
-        if (const QStringList taken = m_game->takenHotkeys(); !taken.isEmpty())
+        QStringList taken = m_game->takenHotkeys();
+        for (QString &key : taken) key = GameLink::label(key);
+        if (!taken.isEmpty())
             emit notify(u"%1 is already taken by another program (Exiled Exchange 2?). Close it or change the key in the settings."_s.arg(taken.join(u", "_s)));
     });
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &App::onClipboard);
@@ -308,7 +334,7 @@ void App::endWelcome(bool seen)
     emit welcomeChanged();
 }
 
-void App::updateWatch() { if (m_game) m_game->watchDismiss(m_priceVisible || m_settingsVisible || m_rewardsVisible); }
+void App::updateWatch() { if (m_game) m_game->watchDismiss(m_priceVisible || m_settingsVisible || m_rewardsVisible || m_stringsVisible); }
 
 void App::setStatus(const QString &s, bool busy)
 {
@@ -322,6 +348,11 @@ void App::onHotkey(const QString &name)
     m_clock.start();
     endWelcome(true); // they know the keys
     m_prices.refreshIfStale();
+    if (name == "strings"_L1) {
+        if (m_stringsVisible) closeStrings(); else openStrings();
+        return;
+    }
+    closeStrings();
     if (name == "settings"_L1) {
         if (m_settingsVisible) closeSettings(); else openSettings();
         return;
@@ -757,8 +788,77 @@ void App::updateListings()
     emit resultsChanged();
 }
 
+// ---------------------------------------------------------------- saved strings
+
+QVariantList App::strings() const
+{
+    QVariantList out;
+    for (const SavedString &s : m_strings.all()) out << QVariantMap{{u"name"_s, s.name}, {u"text"_s, s.text}};
+    return out;
+}
+
+void App::openStrings()
+{
+    closeAll();
+    const QRect g = m_game && m_game->gameFound() ? m_game->geometry() : QGuiApplication::primaryScreen()->geometry();
+    placeScale(g);
+    const int width = int(440 * m_scale);
+    m_stringsArea = QRect(g.center().x() - width / 2, g.top() + int(g.height() * 0.15), width, int(g.height() * 0.7));
+    m_stringsVisible = true;
+    emit changed();
+    emit stringsChanged();
+    updateWatch();
+}
+
+void App::closeStrings()
+{
+    if (!m_stringsVisible) return;
+    m_stringsVisible = false;
+    emit stringsChanged();
+    releaseKeyboard();
+    updateWatch();
+}
+
+bool App::saveString(int index, const QString &name, const QString &text)
+{
+    if (!m_strings.put(index, name, text)) return false;
+    emit stringsEdited();
+    return true;
+}
+
+bool App::removeString(int index)
+{
+    if (!m_strings.remove(index)) return false;
+    emit stringsEdited();
+    return true;
+}
+
+void App::useString(int index, bool search)
+{
+    if (index < 0 || index >= m_strings.all().size()) return;
+    m_waitingCopy = false;
+    m_copyTimeout.stop();
+    m_copyPoll.stop();
+    // It stays in the clipboard, so it can also be pasted by hand.
+    QGuiApplication::clipboard()->setText(m_strings.all()[index].text);
+    closeStrings();
+    pasteWhenReady(search, 25);
+}
+
+// The keys must reach the game and nothing else, so wait until it has the focus again.
+void App::pasteWhenReady(bool search, int tries)
+{
+    if (!m_game || !m_game->gameFound() || tries <= 0) { emit notify(u"The game isn't in front. The string is in the clipboard: paste it with Ctrl+V."_s); return; }
+    QTimer::singleShot(40, this, [this, search, tries] {
+        if (m_game->gameActive()) m_game->paste(search); else pasteWhenReady(search, tries - 1);
+    });
+}
+
+// ---------------------------------------------------------------- settings panel
+
 void App::openSettings()
 {
+    closeStrings();
     const QRect g = m_game && m_game->gameFound() ? m_game->geometry() : QGuiApplication::primaryScreen()->geometry();
     placeScale(g);
     const int width = int(440 * m_scale);
@@ -787,6 +887,7 @@ void App::closeAll()
     m_rebuild = m_research = false;
     closeSettings();
     closePanel();
+    closeStrings();
     hideRewards();
 }
 
@@ -832,37 +933,49 @@ void App::setSearchRange(double percent)
     emit changed();
 }
 
-QVariantMap App::keys() const { return {{u"price"_s, config.priceKey}, {u"expedition"_s, config.expeditionKey}, {u"settings"_s, config.settingsKey}}; }
+QVariantMap App::keys()
+{
+    QVariantMap out;
+    for (const auto &[name, key] : config.hotkeys()) out[name] = GameLink::label(*key);
+    return out;
+}
 
 QString App::bindHotkeys()
 {
     if (!m_game) return {};
     m_game->clearHotkeys();
-    for (const auto &[name, key] : {std::pair{u"price"_s, config.priceKey}, std::pair{u"expedition"_s, config.expeditionKey}, std::pair{u"settings"_s, config.settingsKey}})
-        if (!m_game->addHotkey(name, key)) return u"\"%1\" is not a usable hotkey."_s.arg(key);
-    return {};
+    QStringList bad;
+    for (const auto &[name, key] : config.hotkeys())
+        if (!m_game->addHotkey(name, *key)) bad << u'"' + *key + u'"';
+    return bad.isEmpty() ? QString() : u"Not usable as a hotkey: %1."_s.arg(bad.join(u", "_s));
 }
 
-bool App::setHotkey(const QString &name, int key, int modifiers)
+bool App::setHotkey(const QString &name, int key, int modifiers, int keycode)
 {
-    QString text;
-    if (key >= Qt::Key_F1 && key <= Qt::Key_F12) text = u"F%1"_s.arg(key - Qt::Key_F1 + 1);
+    // The physical key is what gets grabbed. Qt's idea of it depends on the modifiers (Shift+1 is "!").
+    QString text = m_game ? m_game->keyName(keycode) : QString();
+    if (!text.isEmpty()) {}
+    else if (key == Qt::Key_Tab || key == Qt::Key_Backtab) text = u"Tab"_s;
+    else if (key >= Qt::Key_F1 && key <= Qt::Key_F12) text = u"F%1"_s.arg(key - Qt::Key_F1 + 1);
     else if ((key >= Qt::Key_A && key <= Qt::Key_Z) || (key >= Qt::Key_0 && key <= Qt::Key_9)) text = QChar(key);
     const bool ctrl = modifiers & Qt::ControlModifier, alt = modifiers & Qt::AltModifier, shift = modifiers & Qt::ShiftModifier;
     auto refuse = [this](const QString &why) { m_settingsNote = why; emit changed(); return false; };
-    if (text.isEmpty()) return refuse(u"Use a letter, a digit or F1–F12."_s);
-    if (!ctrl && !alt && !text.startsWith(u'F')) return refuse(u"Add Ctrl or Alt, or the key stops working in the game."_s);
-    if (!ctrl && !alt && text == "F"_L1) return refuse(u"Add Ctrl or Alt, or the key stops working in the game."_s);
+    if (text.isEmpty()) return refuse(u"That key can't be used."_s);
+    if (modifiers & Qt::MetaModifier) return refuse(u"The Meta key belongs to the desktop. Use Ctrl, Alt or Shift."_s);
+    if (!ctrl && !alt && GameLink::isTypingKey(text)) return refuse(u"Add Ctrl or Alt, or you can't type with that key in the game."_s);
     text = (ctrl ? u"Ctrl+"_s : QString()) + (alt ? u"Alt+"_s : QString()) + (shift ? u"Shift+"_s : QString()) + text;
     if (text == "Ctrl+C"_L1 || text == "Ctrl+Alt+C"_L1) return refuse(u"%1 is the game's own copy key."_s.arg(text));
-    QString *target = name == "price"_L1 ? &config.priceKey : name == "expedition"_L1 ? &config.expeditionKey : name == "settings"_L1 ? &config.settingsKey : nullptr;
+    if (text == "Ctrl+V"_L1 || text == "Ctrl+F"_L1) return refuse(u"%1 is the game's own key, and saved strings need it."_s.arg(text));
+    QString *target = nullptr;
+    for (const auto &[n, k] : config.hotkeys()) if (n == name) target = k;
     if (!target) return false;
-    for (const QString *other : {&config.priceKey, &config.expeditionKey, &config.settingsKey})
-        if (other != target && !other->compare(text, Qt::CaseInsensitive)) return refuse(u"%1 is already used for something else here."_s.arg(text));
+    for (const auto &[n, other] : config.hotkeys())
+        if (other != target && !other->compare(text, Qt::CaseInsensitive)) return refuse(u"%1 is already used for something else here."_s.arg(GameLink::label(text)));
     *target = text;
     saveConfig();
     m_settingsNote = bindHotkeys();
-    if (m_game && m_game->takenHotkeys().contains(text)) m_settingsNote = u"%1 is taken by another program and won't reach this one."_s.arg(text);
+    if (m_game && m_game->takenHotkeys().contains(text)) m_settingsNote = u"%1 is taken by another program and won't reach this one."_s.arg(GameLink::label(text));
+    else if (m_settingsNote.isEmpty() && !ctrl && !alt && !shift) m_settingsNote = u"The game itself no longer gets %1."_s.arg(GameLink::label(text));
     emit changed();
     emit leaguesChanged(); // the tray tooltip lists the keys
     return true;
@@ -913,13 +1026,13 @@ QVariantList App::priceRewards(const QVector<RewardRow> &rows) const
     QVector<RewardPrice> prices;
     for (const RewardRow &r : rows) {
         prices << rewardPrice(r);
-        if (r.qtyClear && !prices.last().upTo) best = std::max(best, prices.last().div * r.qty);
+        if (!prices.last().upTo) best = std::max(best, prices.last().div * (r.qtyClear ? r.qty : 1)); // unreadable: at least one
     }
     for (int i = 0; i < rows.size(); ++i) {
         const RewardRow &r = rows[i];
         if (r.name.isEmpty()) continue; // not a reward line, or not readable: say nothing rather than guess
         const RewardPrice &p = prices[i];
-        const double total = r.qtyClear ? p.div * r.qty : 0;
+        const double total = p.div * (r.qtyClear ? r.qty : 1);
         QVariantMap m{{u"name"_s, r.name}, {u"qty"_s, r.qty}, {u"y"_s, r.rect.center().y()}, {u"best"_s, !p.upTo && total > 0 && total >= best * 0.999},
                       {u"share"_s, best > 0 && !p.upTo ? total / best : 0}, {u"price"_s, QString()}, {u"each"_s, QString()}, {u"pending"_s, p.pending},
                       {u"note"_s, r.name.startsWith("Uncut "_L1) && p.div <= 0 ? u"depends on level"_s : u"no price"_s}};
@@ -984,7 +1097,13 @@ void App::showRewards(const QVector<RewardRow> &rows, const QImage &image, const
     if (m_rewards.isEmpty()) {
         const bool was = m_rewardsVisible;
         hideRewards();
-        if (!was) emit notify(u"No expedition rewards or essences found on screen."_s);
+        if (!was) {
+            // Kept so that a miss can be looked into; the next one replaces it.
+            const QString file = cacheDir() + u"/last-miss.png"_s;
+            std::thread([image, file] { image.save(file); }).detach();
+            qInfo("nothing recognised, screenshot kept in %s", qPrintable(file));
+            emit notify(u"No expedition rewards or essences found on screen."_s);
+        }
         return;
     }
     m_rewardScale = double(game.height()) / image.height();

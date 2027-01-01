@@ -108,7 +108,7 @@ Window {
                 delegate: Item {
                     id: row
                     readonly property bool hovered: area.containsMouse || boundArea.containsMouse || unfoldArea.containsMouse
-                    readonly property bool shown: !model.chip && (!model.part || model.open)
+                    readonly property bool shown: !model.chip && !model.hidden && (!model.part || model.open)
                     visible: shown
                     width: parent.width
                     height: !shown ? 0 : Math.max(Theme.px(26), stat.implicitHeight + Theme.px(8))

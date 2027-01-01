@@ -113,6 +113,7 @@ int main(int argc, char **argv)
     QSystemTrayIcon tray(trayIcon());
     QMenu menu;
     menu.addAction(u"Settings"_s, &app, &App::openSettings);
+    menu.addAction(u"Saved strings"_s, &app, &App::openStrings);
     QMenu *leagueMenu = menu.addMenu(u"League"_s);
     menu.addAction(u"Open config file"_s, [] { QDesktopServices::openUrl(QUrl::fromLocalFile(Config::path())); });
     menu.addAction(u"Quit"_s, &qt, &QCoreApplication::quit);
@@ -120,7 +121,7 @@ int main(int argc, char **argv)
     tray.show();
     QObject::connect(&app, &App::notify, &tray, [&](const QString &t) { qWarning("%s", qPrintable(t)); tray.showMessage(u"poe2-gig-trade"_s, t, QSystemTrayIcon::Information, 6000); });
     QObject::connect(&app, &App::leaguesChanged, &menu, [&] {
-        tray.setToolTip(u"poe2-gig-trade: %1 price check, %2 expedition, %3 settings"_s.arg(app.config.priceKey, app.config.expeditionKey, app.config.settingsKey));
+        tray.setToolTip(u"poe2-gig-trade: %1 price check, %2 expedition, %3 settings"_s.arg(app.keys()[u"price"_s].toString(), app.keys()[u"expedition"_s].toString(), app.keys()[u"settings"_s].toString()));
         leagueMenu->clear();
         for (const QString &l : app.leagues()) {
             QAction *a = leagueMenu->addAction(l, [&app, l] { app.selectLeague(l); });
