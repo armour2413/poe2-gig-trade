@@ -37,6 +37,7 @@ struct Config {
     QString seenVersion;                         // whose changelog was shown
     double range = 10;
     bool autoSearch = true;                      // ask the trade site without a click
+    bool showLimits = false;                     // the details of the rate limit in the price panel
     bool alerts = true;                          // tell when converting currency looks worthwhile
     QVector<QPair<QString, QString *>> hotkeys() { return {{QStringLiteral("price"), &priceKey}, {QStringLiteral("expedition"), &expeditionKey}, {QStringLiteral("strings"), &stringsKey}, {QStringLiteral("settings"), &settingsKey}}; }
     static QString path();
@@ -85,6 +86,8 @@ class App : public QObject {
     Q_PROPERTY(QString summary READ summary NOTIFY resultsChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY resultsChanged)
     Q_PROPERTY(bool toSearch READ toSearch NOTIFY resultsChanged)
+    Q_PROPERTY(QVariantMap limits READ limits NOTIFY limitsChanged)
+    Q_PROPERTY(bool showLimits READ showLimits NOTIFY changed)
     Q_PROPERTY(bool canOpen READ canOpen NOTIFY resultsChanged)
     Q_PROPERTY(QVariantMap survey READ survey NOTIFY surveyChanged)
     Q_PROPERTY(QString league READ league NOTIFY changed)
@@ -141,6 +144,10 @@ public:
     bool busy() const { return m_busy; }
     bool toSearch() const { return m_toSearch; } // the search waits for a click
     Q_INVOKABLE void searchNow();
+    // { text, low, groups: [{ title, rows: [{ span, used, max, full, next }] }] }, as it is right now
+    QVariantMap limits() const;
+    bool showLimits() const { return config.showLimits; }
+    Q_INVOKABLE void setShowLimits(bool on);
     bool canOpen() const { return !m_api.browserUrl().isEmpty(); }
     QVariantMap survey() const { return m_survey; }
     QString league() const { return m_league; }
@@ -244,6 +251,7 @@ signals:
     void changed();
     void resultsChanged();
     void surveyChanged();
+    void limitsChanged();                        // also emitted by the price panel, as they recover by themselves
     void rewardsChanged();
     void welcomeChanged();
     void stringsChanged();

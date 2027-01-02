@@ -23,8 +23,14 @@ public:
     void update(const QNetworkReply *reply);
     qint64 blockedUntil() const { return m_blockedUntil; }
     void block(qint64 until) { m_blockedUntil = std::max(m_blockedUntil, until); }
+    // What is used of each limit right now, shortest window first. Empty until the site has told its limits.
+    struct Usage { QString who; int used = 0, max = 0, window = 0; qint64 freeMs = 0; }; // who: Ip or Account; freeMs: until there is one more
+    QVector<Usage> usage() const;
+    QJsonObject toJson() const;                  // to go on with after a restart; empty as long as nothing is known
+    void restore(const QJsonObject &o);
 private:
-    struct Rule { int max; int window; };
+    struct Rule { int max; int window; QString who = {}; };
+    bool m_known = false;
     QVector<Rule> m_rules{{1, 5}};
     QVector<qint64> m_hits;                   // msecs since epoch
     qint64 m_blockedUntil = 0;
@@ -114,6 +120,8 @@ public:
     int searchesKept() const;                    // those that are answered without asking again
     int quotesKept() const;                      // of all leagues
     QString browserUrl() const;
+    const RateLimiter &searchLimit() const { return m_searchLimit; }
+    const RateLimiter &fetchLimit() const { return m_fetchLimit; }
 
     // Prices looked up in the background, a few at a time: gems, which poe.ninja doesn't list, and pairs of jewel
     // modifiers. They use only part of the rate limit, so that a price check doesn't have to wait for them.
@@ -142,6 +150,7 @@ signals:
     void results(const QVariantList &listings, int total, bool complete);
     void failed(const QString &message);
     void sessionRefused();
+    void limitsChanged();
 private:
     QNetworkRequest request(const QUrl &url) const;
     QByteArray m_session;

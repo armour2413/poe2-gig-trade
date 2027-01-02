@@ -106,6 +106,9 @@ and how much room it takes. The files are in `~/.cache/poe2-gig-trade`.
   shared with your browser and other tools. The app waits before it would exceed that. To need fewer, it remembers every price
   check for 15 minutes, and its longer checks leave half of the searches to your price checks. If you still run into the
   limit, turn off automatic searches in the settings.
+- **"18 searches left"** at the bottom of the price panel is the tightest of the limits over more than a minute. Click it to
+  see all of them, and when the next search is free. Searches by your browser or other tools count as well, but the app only
+  learns of them from the site's answer to its own next search.
 - **If `Ctrl+E` finds nothing**, the screenshot it looked at is kept in `~/.cache/poe2-gig-trade/last-miss.png` (never sent
   anywhere).
 - **Expedition gems** also come from the trade site, because poe.ninja doesn't list them. They fill in one by one in the

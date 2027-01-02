@@ -3,6 +3,12 @@
 Versions are named after the Path of Exile 2 version they are made for, followed by a build number: `1.0.1-4` is the
 fourth build for Path of Exile 2 1.0.1.
 
+## 1.0.1-14 (2027-01-02)
+
+### Added
+- The price panel shows how many searches the trade site still allows. Click it for every limit: how much is used, and when
+  the next search is free again. This is also remembered when the app restarts, so that it doesn't run into a limit then.
+
 ## 1.0.1-13 (2027-01-02)
 
 ### Added

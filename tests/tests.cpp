@@ -1317,6 +1317,52 @@ private slots:
         limit.update(&reply);
         QVERIFY(limit.waitMs() > 60 * 1000);     // used up by someone else with this IP
     }
+    void searchesLeft()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QDir(cacheDir()).removeRecursively();
+        QVERIFY(RateLimiter().usage().isEmpty() && RateLimiter().toJson().isEmpty());
+        const QJsonObject query{{"query"_L1, QJsonObject{{"type"_L1, u"X"_s}}}};
+        FakeSite site;
+        site.headers = {{"X-Rate-Limit-Rules", "Ip"}, {"X-Rate-Limit-Ip", "30:300:1800,5:10:60"}, {"X-Rate-Limit-Ip-State", "12:300:0,1:10:0"}};
+        PriceDb prices(nullptr);
+        {
+            TradeApi api(&site, &prices);
+            api.setLeague(u"L"_s);
+            QSignalSpy results(&api, &TradeApi::results), limits(&api, &TradeApi::limitsChanged);
+            api.search(query);
+            QVERIFY(results.wait(2000));
+            QVERIFY(!limits.isEmpty());
+            const auto u = api.searchLimit().usage();
+            QCOMPARE(u.size(), 2);
+            QVERIFY(u[0].window == 10 && u[0].used == 1 && u[0].max == 5 && u[0].freeMs > 8000 && u[0].freeMs <= 10000);
+            QVERIFY(u[1].window == 300 && u[1].used == 12 && u[1].max == 30 && u[1].who == "Ip"_L1);
+            QVERIFY(u[1].freeMs > 280 * 1000 && u[1].freeMs < 290 * 1000); // those of others are older than ten seconds
+        }
+        {
+            App app;                             // after a restart
+            QCOMPARE(app.limits()[u"text"_s].toString(), u"18 searches left"_s);
+            QVERIFY(!app.limits()[u"low"_s].toBool());
+            const QVariantList groups = app.limits()[u"groups"_s].toList();
+            QCOMPARE(groups.size(), 2);
+            const QVariantMap row = groups[0].toMap()[u"rows"_s].toList()[1].toMap();
+            QVERIFY(row[u"span"_s] == u"5 min"_s && row[u"used"_s] == 12 && row[u"max"_s] == 30 && row[u"next"_s].toString().startsWith(u"4:"_s));
+        }
+        // Full, and with an account: the time until the next one.
+        site.headers = {{"X-Rate-Limit-Rules", "Account,Ip"}, {"X-Rate-Limit-Account", "30:300:1800"}, {"X-Rate-Limit-Account-State", "3:300:0"}, {"X-Rate-Limit-Ip", "30:300:1800"}, {"X-Rate-Limit-Ip-State", "30:300:0"}};
+        RateLimiter full;
+        const FakeReply reply(QNetworkRequest(), {}, 200, site.headers, nullptr);
+        full.update(&reply);
+        QVERIFY(std::abs(full.usage()[0].freeMs - full.waitMs()) < 1000);
+        RateLimiter again;
+        again.restore(full.toJson());
+        QVERIFY(again.waitMs() > 290 * 1000 && again.usage().size() == 2 && again.usage()[0].who == "Account"_L1);
+        again = {};
+        again.restore({{"rules"_L1, QJsonArray{QJsonArray{5, 10, u"Ip"_s}}}, {"sent"_L1, QJsonArray{1000, QDateTime::currentMSecsSinceEpoch() + 99999}}});
+        QCOMPARE(again.usage()[0].used, 0);      // long ago, or from a clock that was wrong
+        QDir(cacheDir()).removeRecursively();
+        QStandardPaths::setTestModeEnabled(false);
+    }
     void backgroundLeavesRoom()
     {
         RateLimiter limit;

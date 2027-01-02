@@ -431,5 +431,49 @@ Window {
                 MouseArea { id: openArea; anchors.fill: parent; hoverEnabled: true; onClicked: app.openInBrowser() }
             }
         }
+
+        // How much of the trade site's rate limit is used
+        Column {
+            id: limits
+            visible: app.item.searchable ?? false
+            width: parent.width
+            spacing: Theme.px(3)
+            Timer { interval: 1000; repeat: true; running: win.visible && limits.visible; onTriggered: app.limitsChanged() }
+            Label {
+                text: app.limits.text + (app.limits.groups.length ? app.showLimits ? "  ▴" : "  ▾" : "")
+                color: app.limits.low ? Theme.warn : limitsArea.containsMouse ? Theme.text : Theme.dim
+                font.pixelSize: Theme.px(13)
+                MouseArea { id: limitsArea; anchors.fill: parent; hoverEnabled: true; onClicked: app.setShowLimits(!app.showLimits) }
+            }
+            Repeater {
+                model: app.showLimits ? app.limits.groups : []
+                delegate: Column {
+                    id: limitGroup
+                    required property var modelData
+                    width: limits.width
+                    topPadding: Theme.px(3)
+                    Label { text: limitGroup.modelData.title; color: Theme.heading; font.pixelSize: Theme.px(13) }
+                    Repeater {
+                        model: limitGroup.modelData.rows
+                        delegate: Item {
+                            id: limit
+                            required property var modelData
+                            readonly property bool low: modelData.full >= 0.8
+                            width: limitGroup.width; height: Theme.px(18)
+                            Label { id: span; width: Theme.px(92); anchors.verticalCenter: parent.verticalCenter; text: limit.modelData.span; color: Theme.dim; font.pixelSize: Theme.px(13) }
+                            Rectangle {
+                                anchors { left: span.right; right: used.left; rightMargin: Theme.px(8); verticalCenter: parent.verticalCenter }
+                                height: Theme.px(7)
+                                color: Theme.field
+                                border.color: Theme.line
+                                Rectangle { x: 1; y: 1; width: (parent.width - 2) * Math.min(1, limit.modelData.full); height: parent.height - 2; color: limit.low ? Theme.warn : Theme.heading }
+                            }
+                            Label { id: used; width: Theme.px(66); anchors { right: next.left; verticalCenter: parent.verticalCenter } horizontalAlignment: Text.AlignRight; text: limit.modelData.used + " / " + limit.modelData.max; color: limit.low ? Theme.warn : Theme.text; font.pixelSize: Theme.px(13) }
+                            Label { id: next; width: Theme.px(112); anchors { right: parent.right; verticalCenter: parent.verticalCenter } horizontalAlignment: Text.AlignRight; text: limit.modelData.next ? "+1 in " + limit.modelData.next : ""; color: Theme.dim; font.pixelSize: Theme.px(13) }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

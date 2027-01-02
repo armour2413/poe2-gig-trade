@@ -57,6 +57,7 @@ void Config::load()
         if (const QJsonArray at = it->toArray(); at.size() == 2) places[it.key()] = {std::clamp(at[0].toDouble(), 0.0, 1.0), std::clamp(at[1].toDouble(), 0.0, 1.0)};
     autoUpdate = o["autoUpdate"].toBool(autoUpdate);
     autoSearch = o["autoSearch"].toBool(autoSearch);
+    showLimits = o["showLimits"].toBool(showLimits);
     alerts = o["convertAlerts"].toBool(alerts);
     range = std::clamp(o["searchRangePercent"].toDouble(range), 0.0, 50.0);
 }
@@ -69,7 +70,7 @@ void Config::save() const
     QSaveFile f(path());
     if (!f.open(QIODevice::WriteOnly)) { qWarning("cannot write %s", qPrintable(path())); return; }
     f.write(QJsonDocument(QJsonObject{{"league"_L1, league}, {"priceKey"_L1, priceKey}, {"expeditionKey"_L1, expeditionKey}, {"settingsKey"_L1, settingsKey}, {"stringsKey"_L1, stringsKey}, {"listing"_L1, listing}, {"currency"_L1, currency},
-                                      {"windowTitle"_L1, windowTitle}, {"seenVersion"_L1, seenVersion}, {"searchRangePercent"_L1, range}, {"autoSearch"_L1, autoSearch}, {"convertAlerts"_L1, alerts}, {"autoUpdate"_L1, autoUpdate}, {"stringsGroup"_L1, stringsGroup}, {"windowPositions"_L1, moved}}).toJson());
+                                      {"windowTitle"_L1, windowTitle}, {"seenVersion"_L1, seenVersion}, {"searchRangePercent"_L1, range}, {"autoSearch"_L1, autoSearch}, {"showLimits"_L1, showLimits}, {"convertAlerts"_L1, alerts}, {"autoUpdate"_L1, autoUpdate}, {"stringsGroup"_L1, stringsGroup}, {"windowPositions"_L1, moved}}).toJson());
     f.commit();
 }
 
@@ -253,6 +254,7 @@ App::App(QObject *parent) : QObject(parent), m_data(&m_nam), m_prices(&m_nam), m
         emit notify(u"The sign-in window didn't come to the front. Look for a Firefox window behind the game."_s);
     });
     connect(&m_account, &Account::notify, this, &App::notify);
+    connect(&m_api, &TradeApi::limitsChanged, this, &App::limitsChanged);
     connect(&m_api, &TradeApi::sessionRefused, &m_account, &Account::check);
     connect(&m_api, &TradeApi::waiting, this, [this](int s) { setStatus(u"Trade site rate limit, continuing in %1s"_s.arg(s), true); });
     connect(&m_api, &TradeApi::failed, this, [this](const QString &e) { m_toSearch = !config.autoSearch; setStatus(e, false); });
@@ -590,6 +592,52 @@ void App::search(bool asked)
         if (f.key == "match"_L1 && f.enabled) match = int(f.bound);
     }
     m_itemInfo[u"floor"_s] = match > 0 && match < ticked;
+    emit changed();
+}
+
+static QString inTime(qint64 msecs)
+{
+    const qint64 s = (msecs + 999) / 1000;
+    return s < 60 ? u"%1s"_s.arg(s) : s < 3600 ? u"%1:%2"_s.arg(s / 60).arg(s % 60, 2, 10, QChar(u'0')) : u"%1 h %2 min"_s.arg(s / 3600).arg(s % 3600 / 60);
+}
+
+QVariantMap App::limits() const
+{
+    const auto searches = m_api.searchLimit().usage();
+    QVariantList groups;
+    auto group = [&](const QString &title, const QVector<RateLimiter::Usage> &all) {
+        if (all.isEmpty()) return;
+        const bool several = std::any_of(all.begin(), all.end(), [&](const auto &u) { return u.who != all[0].who; });
+        QVariantList rows;
+        for (const auto &u : all) {
+            const QString span = u.window < 60 ? u"%1 sec"_s.arg(u.window) : u.window < 3600 ? u"%1 min"_s.arg(u.window / 60) : u"%1 h"_s.arg(u.window / 3600);
+            rows << QVariantMap{{u"span"_s, several ? span + (u.who.compare("Ip"_L1, Qt::CaseInsensitive) ? u", account"_s : u", IP"_s) : span}, {u"used"_s, u.used}, {u"max"_s, u.max},
+                                {u"full"_s, double(u.used) / u.max}, {u"next"_s, u.used ? inTime(u.freeMs) : QString()}};
+        }
+        groups << QVariantMap{{u"title"_s, title}, {u"rows"_s, rows}};
+    };
+    group(u"Searches"_s, searches);
+    group(u"Loading listings"_s, m_api.fetchLimit().usage());
+    // The limits over a few seconds recover while one looks at the result; what matters are the long ones.
+    int left = -1;
+    bool low = false;
+    for (const auto &u : searches) {
+        if (u.window <= 60) continue;
+        const int l = std::max(0, u.max - u.used);
+        left = left < 0 ? l : std::min(left, l);
+        low |= l * 5 <= u.max;
+    }
+    const qint64 wait = std::max(m_api.searchLimit().waitMs(), m_api.fetchLimit().waitMs());
+    const bool none = wait > 1000 && !searches.isEmpty();
+    return {{u"text"_s, none ? u"Next search in %1"_s.arg(inTime(wait)) : left < 0 ? u"Searches left: known after the first one"_s : left == 1 ? u"1 search left"_s : u"%1 searches left"_s.arg(left)},
+            {u"low"_s, none || low}, {u"groups"_s, groups}};
+}
+
+void App::setShowLimits(bool on)
+{
+    if (on == config.showLimits) return;
+    config.showLimits = on;
+    saveConfig();
     emit changed();
 }
 
@@ -1304,6 +1352,7 @@ QVariantMap App::cache() const
         return u"%1 from poe.ninja, %2. Fetched again after 30 min."_s.arg(m_prices.items()).arg(at ? ago(at) : u"not complete yet"_s);
     });
     onDisk(u"Searches"_s, {u"searches.json"_s}, [&](int, const QString &) { return u"%1 price checks with their listings. Each is kept for 15 min."_s.arg(m_api.searchesKept()); });
+    onDisk(u"Searches left"_s, {u"limits.json"_s}, [&](int, const QString &) { return u"The trade site's limits and when you searched, for up to 6 h."_s; });
     onDisk(u"Gems and jewel pairs"_s, {u"quotes.json"_s}, [&](int, const QString &) { return u"%1 prices from the trade site. Each is kept for 2 h."_s.arg(m_api.quotesKept()); });
     onDisk(u"Wanted on tablets"_s, {u"tablets.json"_s}, [&](int, const QString &) {
         const auto kept = std::count_if(m_tablets.begin(), m_tablets.end(), [](const CheckedTablet &t) { return t.check.done() && QDateTime::currentMSecsSinceEpoch() - t.at < kTabletAge; });

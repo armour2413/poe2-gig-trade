@@ -95,7 +95,7 @@ void RateLimiter::update(const QNetworkReply *reply)
         for (int i = 0; i < limits.size(); ++i) {
             const auto l = limits[i].split(':');
             if (l.size() < 2 || l[0].toInt() <= 0) continue;
-            rules << Rule{l[0].toInt(), l[1].toInt()};
+            rules << Rule{l[0].toInt(), l[1].toInt(), QString::fromLatin1(name.trimmed())};
             const auto s = i < states.size() ? states[i].split(':') : QByteArrayList();
             used << s.value(0).toInt();
             if (const int penalty = s.value(2).toInt(); penalty > 0) m_blockedUntil = std::max(m_blockedUntil, t + penalty * 1000LL);
@@ -103,6 +103,7 @@ void RateLimiter::update(const QNetworkReply *reply)
     }
     if (rules.isEmpty()) return;
     m_rules = rules;
+    m_known = true;
     // Other tools on this IP share the budget: adopt the server's count when it is higher than ours.
     QVector<int> order(rules.size());
     for (int i = 0; i < order.size(); ++i) order[i] = i;
@@ -117,6 +118,46 @@ void RateLimiter::update(const QNetworkReply *reply)
         const qint64 at = shorter >= 0 ? t - rules[order[shorter]].window * 1000LL - 1 : t;
         for (int i = mine; i < used[order[k]]; ++i) m_hits << at;
     }
+    std::sort(m_hits.begin(), m_hits.end());
+}
+
+QVector<RateLimiter::Usage> RateLimiter::usage() const
+{
+    QVector<Usage> out;
+    if (!m_known) return out;
+    const qint64 t = now();
+    for (const Rule &r : m_rules) {
+        QVector<qint64> in;
+        for (qint64 h : m_hits) if (h > t - r.window * 1000LL) in << h;
+        Usage u{r.who, int(in.size()), r.max, r.window};
+        // At the limit, as many have to run out as are over it.
+        if (!in.isEmpty()) u.freeMs = std::max<qint64>(0, in[std::max<qsizetype>(0, in.size() - r.max)] + r.window * 1000LL - t);
+        out << u;
+    }
+    std::stable_sort(out.begin(), out.end(), [](const Usage &a, const Usage &b) { return a.window < b.window; });
+    return out;
+}
+
+QJsonObject RateLimiter::toJson() const
+{
+    if (!m_known) return {};
+    QJsonArray rules, hits;
+    for (const Rule &r : m_rules) rules << QJsonArray{r.max, r.window, r.who};
+    for (const qint64 h : m_hits) hits << h;
+    return {{"rules"_L1, rules}, {"sent"_L1, hits}};
+}
+
+void RateLimiter::restore(const QJsonObject &o)
+{
+    QVector<Rule> rules;
+    int longest = 0;
+    for (const auto v : o["rules"_L1].toArray())
+        if (const Rule r{v[0].toInt(), v[1].toInt(), v[2].toString()}; r.max > 0 && r.window > 0) { rules << r; longest = std::max(longest, r.window); }
+    if (rules.isEmpty()) return;
+    m_rules = rules;
+    m_known = true;
+    const qint64 t = now();
+    for (const auto v : o["sent"_L1].toArray()) if (const qint64 h = v.toInteger(); h <= t && h > t - longest * 1000LL) m_hits << h;
     std::sort(m_hits.begin(), m_hits.end());
 }
 
@@ -535,6 +576,9 @@ void TradeApi::blocked(RateLimiter &limiter, const QNetworkReply *reply)
     const qint64 before = limiter.blockedUntil();
     limiter.update(reply);
     if (limiter.blockedUntil() != before) saveSearches();
+    // What is used outlasts the app: without it, a restart would mean to start blind.
+    writeFile(cacheDir() + u"/limits.json"_s, QJsonDocument(QJsonObject{{"search"_L1, m_searchLimit.toJson()}, {"fetch"_L1, m_fetchLimit.toJson()}}).toJson(QJsonDocument::Compact));
+    emit limitsChanged();
     // The site only hands out a new session if it doesn't know the one it got.
     if (!m_session.isEmpty() && reply->rawHeader("Set-Cookie").contains("POESESSID=")) emit sessionRefused();
 }
@@ -546,6 +590,9 @@ void TradeApi::loadSearches()
     auto until = [&](const char *key) { const qint64 t = o[QLatin1String(key)].toInteger(); return t < now() + 3600 * 1000LL ? t : 0; };
     m_searchLimit.block(until("searchBlocked"));
     m_fetchLimit.block(until("fetchBlocked"));
+    const QJsonObject limits = QJsonDocument::fromJson(readFile(cacheDir() + u"/limits.json"_s)).object();
+    m_searchLimit.restore(limits["search"_L1].toObject());
+    m_fetchLimit.restore(limits["fetch"_L1].toObject());
     for (const auto v : o["searches"].toArray()) {
         const QJsonObject s = v.toObject();
         Cached c;
