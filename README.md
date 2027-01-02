@@ -15,6 +15,7 @@ The keys also appear at the top of the game for a few seconds when the app start
 In the price panel, click a stat to include or exclude it. Scroll over a number to change it, or click it to type.
 The search repeats by itself, unless you turned automatic searches off: then click "Search trade".
 The badges show each modifier's tier, T1 being the best; totals show the tiers of the modifiers they consist of.
+"3 empty modifiers" limits the search to items with room for at least that many more. Click to turn it on, scroll to change it.
 A total such as "total Elemental Resistance" unfolds with a click on ▾, to search for single resistances instead.
 
 ### Saved strings

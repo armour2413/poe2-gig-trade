@@ -67,6 +67,20 @@ bool isFiller(const QString &ref)
     return std::any_of(words.begin(), words.end(), [&](const QString &w) { return ref.contains(w, Qt::CaseInsensitive); });
 }
 
+// How many modifiers could still be added, and how many fit on an item like this. The game names the kind of each one; none
+// of them named means that the text doesn't tell.
+std::pair<int, int> emptyModifiers(const Item &item)
+{
+    static const QRegularExpression header(u"^\\{[^\"\\n]*?(Prefix|Suffix) Modifier"_s, QRegularExpression::MultilineOption);
+    static const QRegularExpression allowed(u"^([+-]\\d+)(?:\\([^)\\n]*\\))? (Prefix|Suffix) Modifiers? allowed"_s, QRegularExpression::MultilineOption);
+    const int each = item.rarity == "Magic"_L1 ? 1 : item.category == "Jewel"_L1 ? 2 : 3;
+    int room[2] = {each, each}, used[2] = {0, 0};
+    for (auto it = allowed.globalMatch(item.raw); it.hasNext();) { const auto m = it.next(); room[m.captured(2) == "Suffix"_L1] += m.captured(1).toInt(); }
+    for (auto it = header.globalMatch(item.raw); it.hasNext();) ++used[it.next().captured(1) == "Suffix"_L1];
+    if (used[0] + used[1] == 0) return {0, 0};
+    return {std::max(0, room[0] - used[0]) + std::max(0, room[1] - used[1]), std::max(0, room[0]) + std::max(0, room[1])};
+}
+
 } // namespace
 
 int normalSockets(const QString &trade)
@@ -308,17 +322,13 @@ SearchSpec buildSearch(const Item &item, double range)
         prop(u"type_filters"_s, u"ilvl"_s, u"Item level"_s, item.ilvl, normal && item.ilvl >= 75, false, true);
         out.last().bound = useful;
     }
-    // A base with room for another modifier isn't worth the same as one with two that have to fit. The game names the kind
-    // of each modifier; the trade site knows that a magic item has room for one prefix and one suffix.
-    static const QRegularExpression prefix(u"^\\{[^\"\\n]*Prefix Modifier"_s, QRegularExpression::MultilineOption), suffix(u"^\\{[^\"\\n]*Suffix Modifier"_s, QRegularExpression::MultilineOption);
-    if (craftable && item.raw.contains(prefix) != item.raw.contains(suffix)) {
-        Filter f;
-        f.key = u"empty"_s;
-        f.label = u"Empty modifier"_s;
-        f.ids = {u"pseudo.pseudo_number_of_empty_affix_mods"_s};
-        f.craft = true;
-        out << f;
-    }
+    // Room for more modifiers, as long as they can still be added.
+    if ((magic || item.rarity == "Rare"_L1) && !item.unidentified && !item.corrupted && !item.mirrored && !item.sanctified && (jewel || item.isWeapon() || item.tradeCategory.startsWith("armour"_L1) || item.tradeCategory.startsWith("accessory"_L1)))
+        if (const auto [empty, most] = emptyModifiers(item); empty > 0) {
+            prop({}, u"empty"_s, u"Empty modifiers"_s, empty, false, false, true);
+            out.last().most = most;
+            out.last().craft = craftable;
+        }
     if (item.sockets) prop(eq, u"rune_sockets"_s, u"Sockets"_s, item.sockets, item.sockets > normalSockets(item.tradeCategory), false, true);
     if (item.quality > 20) prop(u"type_filters"_s, u"quality"_s, u"Quality"_s, item.quality, normal || magic, false, true);
     if (item.corrupted) toggle(u"corrupted"_s, u"Corrupted"_s, false);
@@ -358,13 +368,13 @@ QJsonObject SearchSpec::toJson() const
         if (!withCorruption.isEmpty() && f.kind == Filter::StatFilter && f.ids.value(0).startsWith("enchant."_L1)) continue; // its own corruption
         if (f.kind == Filter::Property) {
             if (f.key == "match"_L1) continue;
+            if (f.key == "empty"_L1) { andFilters << QJsonObject{{"id"_L1, u"pseudo.pseudo_number_of_empty_affix_mods"_s}, {"value"_L1, QJsonObject{{"min"_L1, f.bound}}}}; continue; }
             QJsonObject v{{"min"_L1, f.bound}};
             if (f.boundMax > 0) v["max"_L1] = f.boundMax;
             groups[f.group][f.key] = v;
             continue;
         }
         QJsonObject value;
-        if (f.key == "empty"_L1) value["min"_L1] = 1;
         if (f.hasValue) value[f.isMin == (f.sign > 0) ? "min"_L1 : "max"_L1] = f.bound * f.sign;
         QJsonArray list;
         for (const QString &id : f.ids) {

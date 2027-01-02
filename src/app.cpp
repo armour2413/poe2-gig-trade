@@ -87,10 +87,12 @@ QVariant FilterModel::data(const QModelIndex &i, int role) const
     if (!i.isValid() || i.row() >= filters.size()) return {};
     const Filter &f = filters[i.row()];
     switch (role) {
-    case LabelRole: return f.kind == Filter::Property && f.hasValue ? f.label + u"  "_s + plain(f.value, f.decimal) : f.label;
+    case LabelRole:
+        if (f.key == "empty"_L1) return f.bound == 1 ? u"1 empty modifier"_s : plain(f.bound, false) + u" empty modifiers"_s;
+        return f.kind == Filter::Property && f.hasValue ? f.label + u"  "_s + plain(f.value, f.decimal) : f.label;
     case TagRole: return f.tag;
     case EnabledRole: return f.enabled;
-    case HasValueRole: return f.hasValue;
+    case HasValueRole: return f.hasValue && f.key != "empty"_L1; // its label says it
     case BoundRole: return plain(f.bound, f.decimal);
     case IsMinRole: return f.isMin;
     case GoodnessRole: return f.goodness;
@@ -209,6 +211,7 @@ void FilterModel::nudge(int row, int steps)
     const Filter &f = filters[row];
     const double size = std::abs(f.value);
     const double step = f.decimal && size < 10 ? 0.05 : size >= 400 ? 25 : size >= 100 ? 5 : 1;
+    if (f.most) { setBound(row, QString::number(std::clamp(int(f.bound) + steps, 1, f.most))); return; }
     setBound(row, QString::number(std::max(f.value >= 0 ? 0.0 : -1e9, f.bound + steps * step), 'f', f.decimal ? 2 : 0));
 }
 

@@ -274,7 +274,39 @@ private slots:
         const QString both = QString::fromUtf8(read(u"items/MagicItem.txt"_s)), one = both.left(both.indexOf(u"{ Suffix"_s));
         auto rowOf = [](const QVector<Filter> &f) { for (int i = 0; i < f.size(); ++i) if (f[i].key == "empty"_L1) return i; return -1; };
         QCOMPARE(rowOf(buildSearch(*ItemParser(stats, catalog).parse(both), 10).filters), -1);
-        QCOMPARE(rowOf(buildSearch(item(u"RareItem"_s), 10).filters), -1);
+        // Rare ones have room for three of each, jewels for two.
+        const QString top = u"Item Class: %1\nRarity: Rare\nDoom Loop\n%2\n--------\nItem Level: 80\n--------\n"_s, pre = u"{ Prefix Modifier \"A\" (Tier: 1) — Life }\n+50 to maximum Life\n"_s, suf = u"{ Desecrated Suffix Modifier \"of B\" (Tier: 1) — Attribute }\n+20 to Strength\n"_s;
+        auto rare = [&](const QString &text) { return buildSearch(*ItemParser(stats, catalog).parse(text), 10); };
+        const QString ring = top.arg(u"Rings"_s, u"Iron Ring"_s), jewel = top.arg(u"Jewels"_s, u"Ruby"_s);
+        auto count = [&](const QString &text) { const auto f = rare(text).filters; const int row = rowOf(f); return row < 0 ? 0 : int(f[row].bound); };
+        QCOMPARE(count(ring + pre + pre + suf), 3);
+        QCOMPARE(count(ring + pre + pre + pre + suf + suf + suf), 0);
+        QCOMPARE(count(ring + u"{ Implicit Modifier }\n-1 Prefix Modifier allowed (implicit)\n+1 Suffix Modifier allowed (implicit)\n--------\n"_s + pre + pre + suf), 3);
+        QCOMPARE(count(ring + u"{ Implicit Modifier }\n+1 Suffix Modifier allowed (implicit)\n--------\n"_s + pre + pre + suf), 4);
+        QCOMPARE(count(jewel + pre + suf + suf), 1);
+        QCOMPARE(count(ring + u"+50 to maximum Life\n"_s), 0);   // the text doesn't tell
+        QCOMPARE(count(ring + pre + u"--------\nCorrupted\n"_s), 0);
+        {
+            SearchSpec s = rare(jewel + pre + suf + QString(suf).replace(u"+20 to Strength"_s, u"+20 to Dexterity"_s));
+            FilterModel m;
+            m.reset(s.filters);
+            const int row = rowOf(s.filters);
+            QCOMPARE(m.data(m.index(row), FilterModel::LabelRole).toString(), u"1 empty modifier"_s);
+            m.nudge(row, 1);
+            QCOMPARE(m.data(m.index(row), FilterModel::LabelRole).toString(), u"2 empty modifiers"_s);
+            QVERIFY(m.filters[row].enabled);
+            m.nudge(row, 9);
+            QCOMPARE(m.filters[row].bound, 4.);
+            m.nudge(row, -9);
+            QCOMPARE(m.filters[row].bound, 1.);
+            // Required, and not just one of the "mods in common".
+            s.filters = m.filters;
+            const QJsonArray groups = s.toJson()["query"_L1]["stats"_L1].toArray();
+            QCOMPARE(groups.size(), 2);
+            QCOMPARE(groups[0]["filters"_L1].toArray().size(), 1);
+            QCOMPARE(groups[0]["filters"_L1][0]["id"_L1].toString(), id);
+            QVERIFY(!QJsonDocument(groups[1].toObject()).toJson().contains(id.toLatin1()));
+        }
         // One modifier can have two lines, and is still one.
         for (const QString &text : {one, one + u"+5 to Strength\n"_s, both.left(both.indexOf(u"{ Prefix"_s)) + both.mid(both.indexOf(u"{ Suffix"_s))}) {
             SearchSpec s = buildSearch(*ItemParser(stats, catalog).parse(text), 10);

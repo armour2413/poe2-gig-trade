@@ -20,6 +20,7 @@ struct Filter {
     bool craftOnly = false;      // listed only then, because a total covers it otherwise
     bool part = false, open = false; // one of those lines; whether they are shown
     double boundMax = 0;         // Property: optional upper bound (0 = none)
+    int most = 0;                // what makes sense to search for at most, and then 1 is the least (0 = anything)
 };
 
 struct SearchSpec {

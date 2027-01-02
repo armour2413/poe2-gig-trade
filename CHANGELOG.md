@@ -3,6 +3,12 @@
 Versions are named after the Path of Exile 2 version they are made for, followed by a build number: `1.0.1-4` is the
 fourth build for Path of Exile 2 1.0.1.
 
+## 1.0.1-12 (2027-01-02)
+
+### Added
+- "3 empty modifiers" on magic and rare gear and jewels: click it to find only items with room for at least as many more.
+  Scroll over it to change the number.
+
 ## 1.0.1-11 (2027-01-02)
 
 ### Fixed
