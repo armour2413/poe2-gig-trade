@@ -203,7 +203,7 @@ App::App(QObject *parent) : QObject(parent), m_data(&m_nam), m_prices(&m_nam), m
     m_rescan.setSingleShot(true);
     connect(&m_data, &TradeData::changed, this, &App::applyData);
     connect(&m_data, &TradeData::failed, this, [this](const QString &e) { if (m_catalog.bases.isEmpty()) emit notify(u"Could not load trade data: "_s + e); });
-    connect(&m_filters, &FilterModel::edited, this, [this] { m_debounce.start(600); });
+    connect(&m_filters, &FilterModel::edited, this, [this] { m_debounce.start(1000); });
     connect(&m_debounce, &QTimer::timeout, this, &App::search);
     connect(&m_rescan, &QTimer::timeout, this, [this] { scanRewards(Scan::Refresh); });
     // The game can close the panel without a click (walking away), so keep looking while labels are up.
@@ -1221,6 +1221,7 @@ QVariantMap App::cache() const
         const qint64 at = m_prices.updatedAt();
         return u"%1 from poe.ninja, %2. Fetched again after 30 min."_s.arg(m_prices.items()).arg(at ? ago(at) : u"not complete yet"_s);
     });
+    onDisk(u"Searches"_s, {u"searches.json"_s}, [&](int, const QString &) { return u"%1 price checks with their listings. Each is kept for 15 min."_s.arg(m_api.searchesKept()); });
     onDisk(u"Gems and jewel pairs"_s, {u"quotes.json"_s}, [&](int, const QString &) { return u"%1 prices from the trade site. Each is kept for 2 h."_s.arg(m_api.quotesKept()); });
     onDisk(u"Wanted on tablets"_s, {u"tablets.json"_s}, [&](int, const QString &) {
         const auto kept = std::count_if(m_tablets.begin(), m_tablets.end(), [](const CheckedTablet &t) { return t.check.done() && QDateTime::currentMSecsSinceEpoch() - t.at < kTabletAge; });
@@ -1235,7 +1236,6 @@ QVariantMap App::cache() const
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     auto fresh = [now](const auto &checks) { return int(std::count_if(checks.begin(), checks.end(), [now](const auto &c) { return now - c.at < kCheckAge; })); };
-    inMemory(u"Searches"_s, m_api.searchesKept(), u"Price checks with their listings. Each is kept for 5 min."_s);
     inMemory(u"Price histories"_s, m_prices.historiesKept(), u"The last 30 days of a currency. Each is kept for 30 min."_s);
     inMemory(u"Corruption checks"_s, fresh(m_checked), u"Each is kept for 2 h."_s);
     inMemory(u"Unidentified uniques"_s, fresh(m_identified), u"Results of \"Identify it?\". Each is kept for 2 h."_s);

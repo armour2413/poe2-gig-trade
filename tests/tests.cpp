@@ -5,11 +5,52 @@
 #include "tabletcheck.h"
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QPainter>
 #include <QSignalSpy>
 #include <QtTest>
 
 using namespace Qt::StringLiterals;
+
+// A trade site that answers as it is told, and counts.
+class FakeReply : public QNetworkReply {
+public:
+    FakeReply(const QNetworkRequest &request, const QByteArray &body, int status, const QList<std::pair<QByteArray, QByteArray>> &headers, QObject *parent) : QNetworkReply(parent), m_body(body)
+    {
+        setRequest(request);
+        setUrl(request.url());
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
+        for (const auto &[name, value] : headers) setRawHeader(name, value);
+        if (status >= 400) setError(UnknownContentError, u"HTTP error"_s);
+        open(QIODevice::ReadOnly);
+        QTimer::singleShot(0, this, [this] { setFinished(true); emit finished(); });
+    }
+    void abort() override {}
+    qint64 bytesAvailable() const override { return m_body.size() + QNetworkReply::bytesAvailable(); }
+protected:
+    qint64 readData(char *to, qint64 max) override
+    {
+        const qint64 n = std::min<qint64>(max, m_body.size());
+        memcpy(to, m_body.constData(), size_t(n));
+        m_body.remove(0, n);
+        return n;
+    }
+private:
+    QByteArray m_body;
+};
+class FakeSite : public QNetworkAccessManager {
+public:
+    int searches = 0, fetches = 0, status = 200;
+    QList<std::pair<QByteArray, QByteArray>> headers;
+protected:
+    QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *) override
+    {
+        if (op == PostOperation) { ++searches; return new FakeReply(request, R"({"id":"Q","total":1,"result":["a"]})", status, headers, this); }
+        ++fetches;
+        return new FakeReply(request, R"({"result":[{"listing":{"price":{"currency":"divine","amount":2},"account":{"name":"x"}},"item":{"ilvl":80}}]})", status, headers, this);
+    }
+};
 
 // Offline by default. LIVE_API=1 also runs one real search (it counts against your rate limit).
 class Tests : public QObject {
@@ -873,6 +914,66 @@ private slots:
         TabletCheck none(buildSearch(*mine, 10), up); // nothing for sale
         for (int i = 0; i < TabletCheck::kSamples; ++i) none.take({});
         QVERIFY(none.done() && none.wants().isEmpty());
+    }
+    void fewerRequests()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QDir(cacheDir()).removeRecursively();
+        const QJsonObject query{{"query"_L1, QJsonObject{{"type"_L1, u"X"_s}}}};
+        FakeSite site;
+        PriceDb prices(nullptr);
+        {
+            TradeApi api(&site, &prices);
+            api.setLeague(u"L"_s);
+            QSignalSpy results(&api, &TradeApi::results);
+            // Called off while the search is under way: what it found is used the next time.
+            api.search(query);
+            api.cancel();
+            QTest::qWait(50);
+            QVERIFY(results.isEmpty() && site.searches == 1 && site.fetches == 0);
+            api.search(query);
+            QVERIFY(results.wait(2000));
+            QVERIFY(site.searches == 1 && site.fetches == 1);
+            QVERIFY(results.last()[2].toBool());
+            QCOMPARE(results.last()[0].toList().size(), 1);
+            QCOMPARE(api.searchesKept(), 1);
+        }
+        {
+            TradeApi api(&site, &prices);        // after a restart
+            api.setLeague(u"L"_s);
+            QSignalSpy results(&api, &TradeApi::results);
+            api.search(query);
+            QCOMPARE(results.size(), 1);
+            QCOMPARE(results[0][0].toList()[0].toMap()[u"amount"_s].toString(), u"2"_s);
+            QVERIFY(!api.browserUrl().isEmpty() && site.searches == 1 && site.fetches == 1);
+            // Blocked by the site.
+            site.status = 429;
+            site.headers = {{"Retry-After", "600"}};
+            QSignalSpy failed(&api, &TradeApi::failed);
+            api.setLeague(u"M"_s);
+            api.search(query);
+            QVERIFY(failed.wait(2000));
+            QCOMPARE(site.searches, 2);
+        }
+        TradeApi api(&site, &prices);            // still blocked after another one
+        api.setLeague(u"M"_s);
+        QSignalSpy waiting(&api, &TradeApi::waiting);
+        api.search(query);
+        QCOMPARE(waiting.size(), 1);
+        QVERIFY(waiting[0][0].toInt() > 500);
+        QCOMPARE(site.searches, 2);
+        api.cancel();
+        QDir(cacheDir()).removeRecursively();
+        QStandardPaths::setTestModeEnabled(false);
+    }
+    void backgroundLeavesRoom()
+    {
+        RateLimiter limit;
+        const QList<std::pair<QByteArray, QByteArray>> headers{{"X-Rate-Limit-Rules", "Ip"}, {"X-Rate-Limit-Ip", "15:60:300,30:300:1800"}, {"X-Rate-Limit-Ip-State", "0:60:0,15:300:0"}};
+        const FakeReply reply(QNetworkRequest(), {}, 200, headers, nullptr);
+        limit.update(&reply);                    // 15 in the last five minutes, none in the last
+        QCOMPARE(limit.waitMs(), 0);
+        QVERIFY(limit.waitMs(0.8) > 60 * 1000);
     }
     void cacheOverview()
     {

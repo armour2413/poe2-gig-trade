@@ -97,6 +97,9 @@ and how much room it takes. The files are in `~/.cache/poe2-gig-trade`.
 
 - **Official trade site** (`pathofexile.com/api/trade2`): rares, uniques, gems, maps and bases. The headline price is the
   median of the ten cheapest listings, because the very cheapest are often bait.
+- **The trade site allows only so many searches**, at the time of writing 30 in 5 minutes and 300 in 6 hours per IP address,
+  shared with your browser and other tools. The app waits before it would exceed that. To need fewer, it remembers every price
+  check for 15 minutes, and its longer checks leave half of the searches to your price checks.
 - **If `Ctrl+E` finds nothing**, the screenshot it looked at is kept in `~/.cache/poe2-gig-trade/last-miss.png` (never sent
   anywhere).
 - **Expedition gems** also come from the trade site, because poe.ninja doesn't list them. They fill in one by one in the

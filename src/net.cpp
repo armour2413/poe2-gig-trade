@@ -64,7 +64,7 @@ qint64 RateLimiter::waitMs(double share) const
     for (const Rule &r : m_rules) {
         QVector<qint64> in;
         for (qint64 h : m_hits) if (h > t - r.window * 1000LL) in << h;
-        const int max = std::max(1, int(r.max * share));
+        const int max = std::max(1, int(r.max * (share < 1 && r.window > 60 ? std::min(share, 0.5) : share)));
         if (in.size() >= max) until = std::max(until, in[in.size() - max] + r.window * 1000LL + 250);
     }
     return std::max<qint64>(0, until - t);
@@ -400,9 +400,9 @@ QString PriceDb::format(double div) const
 
 static const QString kTrade = u"https://www.pathofexile.com"_s;
 static constexpr int kPage = 10, kShown = 20;
-static constexpr qint64 kSearchAge = 5 * 60 * 1000;
+static constexpr qint64 kSearchAge = 15 * 60 * 1000;
 
-TradeApi::TradeApi(QNetworkAccessManager *nam, const PriceDb *prices, QObject *parent) : QObject(parent), m_nam(nam), m_prices(prices) { loadQuotes(); }
+TradeApi::TradeApi(QNetworkAccessManager *nam, const PriceDb *prices, QObject *parent) : QObject(parent), m_nam(nam), m_prices(prices) { loadQuotes(); loadSearches(); }
 
 void TradeApi::warmUp() { m_nam->connectToHostEncrypted(u"www.pathofexile.com"_s); }
 
@@ -425,9 +425,14 @@ void TradeApi::search(const QJsonObject &query)
     const int gen = ++m_generation;
     const QByteArray body = QJsonDocument(query).toJson(QJsonDocument::Compact);
     const QByteArray key = m_league.toUtf8() + '\n' + body;
-    if (const auto c = m_cache.constFind(key); c != m_cache.constEnd() && c->complete && now() - c->at < kSearchAge) {
-        m_queryId = c->id;
-        emit results(c->listings, c->total, true);
+    if (const auto known = m_cache.constFind(key); known != m_cache.constEnd() && now() - known->at < kSearchAge) {
+        const Cached c = *known;
+        m_queryId = c.id;
+        if (c.complete) { emit results(c.listings, c.total, true); return; }
+        // It was called off halfway. The search has been paid for, so go on from there.
+        emit started();
+        if (!c.listings.isEmpty()) emit results(c.listings, c.total, false);
+        send(m_fetchLimit, gen, [this, key, offset = c.fetched, gen] { fetch(key, offset, gen); });
         return;
     }
     m_queryId.clear();
@@ -442,9 +447,8 @@ void TradeApi::doSearch(const QByteArray &body, int gen)
     QNetworkReply *r = m_nam->post(req, body);
     connect(r, &QNetworkReply::finished, this, [this, r, body, gen, league = m_league] {
         r->deleteLater();
-        m_searchLimit.update(r);
-        if (gen != m_generation) return;
-        if (r->error()) { emit failed(errorText(r)); return; }
+        blocked(m_searchLimit, r);
+        if (r->error()) { if (gen == m_generation) emit failed(errorText(r)); return; }
         const QJsonObject o = QJsonDocument::fromJson(r->readAll()).object();
         Cached c;
         c.id = o["id"].toString();
@@ -452,10 +456,13 @@ void TradeApi::doSearch(const QByteArray &body, int gen)
         for (const auto v : o["result"].toArray()) if (c.ids.size() < kShown) c.ids << v.toString();
         c.complete = c.ids.isEmpty();
         c.at = now();
-        m_queryId = c.id;
-        if (m_cache.size() > 200) m_cache.clear();
+        m_cache.removeIf([](const auto &it) { return now() - it.value().at >= kSearchAge; });
         const QByteArray key = league.toUtf8() + '\n' + body;
+        if (c.id.isEmpty()) { if (gen == m_generation) emit failed(u"The trade site sent no answer"_s); return; }
         m_cache.insert(key, c);
+        if (c.complete) saveSearches();
+        if (gen != m_generation) return;          // no longer wanted, but kept in case it is asked for again
+        m_queryId = c.id;
         if (c.complete) emit results({}, 0, true);
         else send(m_fetchLimit, gen, [this, key, gen] { fetch(key, 0, gen); });
     });
@@ -469,15 +476,22 @@ void TradeApi::fetch(const QByteArray &key, int offset, int gen)
     QNetworkReply *r = m_nam->get(apiRequest(url));
     connect(r, &QNetworkReply::finished, this, [this, r, key, offset, gen] {
         r->deleteLater();
-        m_fetchLimit.update(r);
+        blocked(m_fetchLimit, r);
+        if (r->error()) { if (gen == m_generation) emit failed(errorText(r)); return; }
+        const auto found = m_cache.find(key);
+        if (found == m_cache.end()) return;
+        Cached &c = *found;
+        if (c.fetched == offset) {                // otherwise another one was faster
+            for (const auto v : QJsonDocument::fromJson(r->readAll()).object()["result"].toArray())
+                if (v.isObject()) c.listings << toListing(v.toObject());
+            c.fetched = offset + kPage;
+            c.complete = c.fetched >= c.ids.size();
+            if (c.complete) saveSearches();
+        }
         if (gen != m_generation) return;
-        if (r->error()) { emit failed(errorText(r)); return; }
-        Cached &c = m_cache[key];
-        for (const auto v : QJsonDocument::fromJson(r->readAll()).object()["result"].toArray())
-            if (v.isObject()) c.listings << toListing(v.toObject());
-        c.complete = offset + kPage >= c.ids.size();
-        emit results(c.listings, c.total, c.complete);
-        if (!c.complete) send(m_fetchLimit, gen, [this, key, offset, gen] { fetch(key, offset + kPage, gen); });
+        const Cached shown = c;                   // whoever listens may start another search
+        emit results(shown.listings, shown.total, shown.complete);
+        if (!shown.complete) send(m_fetchLimit, gen, [this, key, offset = shown.fetched, gen] { fetch(key, offset, gen); });
     });
 }
 
@@ -501,6 +515,42 @@ QVariantMap TradeApi::toListing(const QJsonObject &result) const
             {u"level"_s, level},
             {u"corrupted"_s, item["corrupted"].toBool()},
             {u"seller"_s, listing["account"].toObject()["name"].toString().section(u'#', 0, 0)}};
+}
+
+// Also keeps a block across a restart: asking again during one only makes it longer.
+void TradeApi::blocked(RateLimiter &limiter, const QNetworkReply *reply)
+{
+    const qint64 before = limiter.blockedUntil();
+    limiter.update(reply);
+    if (limiter.blockedUntil() != before) saveSearches();
+}
+
+void TradeApi::loadSearches()
+{
+    const QJsonObject o = QJsonDocument::fromJson(readFile(cacheDir() + u"/searches.json"_s)).object();
+    // A clock that was set back must not keep us waiting for days.
+    auto until = [&](const char *key) { const qint64 t = o[QLatin1String(key)].toInteger(); return t < now() + 3600 * 1000LL ? t : 0; };
+    m_searchLimit.block(until("searchBlocked"));
+    m_fetchLimit.block(until("fetchBlocked"));
+    for (const auto v : o["searches"].toArray()) {
+        const QJsonObject s = v.toObject();
+        Cached c;
+        c.id = s["id"].toString();
+        c.total = s["total"].toInt();
+        c.listings = s["listings"].toArray().toVariantList();
+        c.at = s["at"].toInteger();
+        c.complete = true;
+        if (const qint64 age = now() - c.at; age >= 0 && age < kSearchAge) m_cache.insert(s["key"].toString().toUtf8(), c);
+    }
+}
+
+void TradeApi::saveSearches() const
+{
+    QJsonArray all;
+    for (auto it = m_cache.begin(); it != m_cache.end(); ++it)
+        if (it->complete && now() - it->at < kSearchAge)
+            all << QJsonObject{{"key"_L1, QString::fromUtf8(it.key())}, {"id"_L1, it->id}, {"total"_L1, it->total}, {"listings"_L1, QJsonArray::fromVariantList(it->listings)}, {"at"_L1, it->at}};
+    writeFile(cacheDir() + u"/searches.json"_s, QJsonDocument(QJsonObject{{"searches"_L1, all}, {"searchBlocked"_L1, m_searchLimit.blockedUntil()}, {"fetchBlocked"_L1, m_fetchLimit.blockedUntil()}}).toJson(QJsonDocument::Compact));
 }
 
 // ---------------------------------------------------------------- background prices
@@ -569,7 +619,7 @@ void TradeApi::nextQuote()
     QNetworkReply *r = m_nam->post(req, QJsonDocument(wanted.query).toJson(QJsonDocument::Compact));
     connect(r, &QNetworkReply::finished, this, [this, r, key, again, failed] {
         r->deleteLater();
-        m_searchLimit.update(r);
+        blocked(m_searchLimit, r);
         if (r->error()) { failed(r); return; }
         const QJsonObject o = QJsonDocument::fromJson(r->readAll()).object();
         const int total = o["total"].toInt();
@@ -582,7 +632,7 @@ void TradeApi::nextQuote()
         QNetworkReply *f = m_nam->get(apiRequest(url));
         connect(f, &QNetworkReply::finished, this, [this, f, key, total, again, failed] {
             f->deleteLater();
-            m_fetchLimit.update(f);
+            blocked(m_fetchLimit, f);
             if (f->error()) { failed(f); return; }
             QVector<double> v;
             for (const auto x : QJsonDocument::fromJson(f->readAll()).object()["result"].toArray())
@@ -654,7 +704,7 @@ void TradeApi::look(const QJsonObject &query, int pages, double share, SeenHandl
         QNetworkReply *r = m_nam->post(req, QJsonDocument(query).toJson(QJsonDocument::Compact));
         connect(r, &QNetworkReply::finished, this, [=, this] {
             r->deleteLater();
-            m_searchLimit.update(r);
+            blocked(m_searchLimit, r);
             if (look != m_lookGeneration) return;
             if (r->error()) { done({}, 0, errorText(r)); return; }
             const QJsonObject o = QJsonDocument::fromJson(r->readAll()).object();
@@ -674,7 +724,7 @@ void TradeApi::lookFetch(const QStringList &ids, const QString &query, int total
         QNetworkReply *r = m_nam->get(apiRequest(url));
         connect(r, &QNetworkReply::finished, this, [=, this]() mutable {
             r->deleteLater();
-            m_fetchLimit.update(r);
+            blocked(m_fetchLimit, r);
             if (look != m_lookGeneration) return;
             if (r->error()) { done({}, 0, errorText(r)); return; }
             const QJsonArray results = QJsonDocument::fromJson(r->readAll()).object()["result"].toArray();

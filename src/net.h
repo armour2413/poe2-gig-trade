@@ -16,10 +16,13 @@ QString cacheDir();
 // Follows the X-Rate-Limit-* headers the trade site sends, so we never get the IP blocked.
 class RateLimiter {
 public:
-    // How long until another request is allowed, using at most `share` of the budget.
+    // How long until another request is allowed, using at most `share` of the budget. Anything below 1 is background work:
+    // of the long windows, which take minutes to recover, it leaves half to the price checks.
     qint64 waitMs(double share = 1) const;
     void sent();
     void update(const QNetworkReply *reply);
+    qint64 blockedUntil() const { return m_blockedUntil; }
+    void block(qint64 until) { m_blockedUntil = std::max(m_blockedUntil, until); }
 private:
     struct Rule { int max; int window; };
     QVector<Rule> m_rules{{1, 5}};
@@ -137,7 +140,10 @@ signals:
     void results(const QVariantList &listings, int total, bool complete);
     void failed(const QString &message);
 private:
-    struct Cached { QString id; QStringList ids; int total; QVariantList listings; bool complete; qint64 at; };
+    struct Cached { QString id; QStringList ids; int total = 0; QVariantList listings; bool complete = false; qint64 at = 0; int fetched = 0; };
+    void loadSearches();
+    void saveSearches() const;
+    void blocked(RateLimiter &limiter, const QNetworkReply *reply); // after every answer
     void send(RateLimiter &limiter, int generation, std::function<void()> fn);
     void doSearch(const QByteArray &body, int generation);
     void fetch(const QByteArray &body, int offset, int generation);

@@ -3,6 +3,16 @@
 Versions are named after the Path of Exile 2 version they are made for, followed by a build number: `1.0.1-4` is the
 fourth build for Path of Exile 2 1.0.1.
 
+## 1.0.1-9 (2027-01-02)
+
+### Changed
+- The trade site's rate limit is reached less often:
+- Price checks are remembered for 15 minutes instead of 5, also after a restart.
+- A search that you closed or changed before it was finished is no longer lost: asking for it again goes on from there.
+- Longer checks, such as "What's wanted?" or "Check corruptions", leave half of the searches to your price checks.
+- Changing a filter waits a second for further changes before it searches.
+- If the trade site does block for a while, the app remembers it when it is restarted. Asking again would make it longer.
+
 ## 1.0.1-8 (2027-01-02)
 
 ### Added
