@@ -114,7 +114,7 @@ and how much room it takes. The files are in `~/.cache/poe2-gig-trade`.
 ## Bases
 
 On magic items, **Search base** looks for the same base at your item level or higher, magic only, with the good
-modifiers it has (tier 1 or 2). Untick those to price the bare base. Click it again to go back to the normal search.
+modifiers it has (tier 1 or 2), and with an empty modifier if yours has one. Untick those to price the bare base. Click it again to go back to the normal search.
 
 ## Jewels
 

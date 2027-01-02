@@ -53,14 +53,19 @@ public:
     QVariant data(const QModelIndex &i, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
     void only(const QVector<int> &rows);          // tick these modifiers and no others
-    void reset(const QVector<Filter> &f) { beginResetModel(); filters = f; m_before.clear(); endResetModel(); }
+    void reset(const QVector<Filter> &f) { beginResetModel(); filters = f; m_before.clear(); m_untyped.clear(); endResetModel(); }
     Q_INVOKABLE void toggle(int row);
     Q_INVOKABLE void setBound(int row, const QString &text);
+    // While a number is being typed: it counts at once, but its text is left alone, as "1." is on its way to "1.5".
+    Q_INVOKABLE void startTyping() { m_untyped = filters; }
+    Q_INVOKABLE void type(int row, const QString &text);
+    Q_INVOKABLE void undoTyping();
     Q_INVOKABLE void nudge(int row, int steps);
     Q_INVOKABLE void unfold(int row);             // show or hide what a total consists of
     QVector<Filter> filters;
 private:
-    void enable(int row, bool on);
+    void enable(int row, bool on, const QList<int> &roles = {});
+    QVector<Filter> m_untyped;                    // as it was before
     void searchBase(bool on);                     // the base, item level and good modifiers only, or back to what was ticked before
     QVector<bool> m_before;                       // empty unless searching for the base
 signals:

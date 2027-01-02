@@ -226,8 +226,9 @@ Window {
                             selectedTextColor: "#15110c"
                             font.pixelSize: Theme.px(15)
                             onAccepted: { app.filters.setBound(index, text); focus = false; app.releaseKeyboard() }
-                            onActiveFocusChanged: if (!activeFocus && text !== model.bound) app.filters.setBound(index, text)
-                            Keys.onEscapePressed: { text = model.bound; focus = false; app.releaseKeyboard() }
+                            onTextEdited: app.filters.type(index, text)
+                            onActiveFocusChanged: if (activeFocus) app.filters.startTyping(); else if (text !== model.bound) app.filters.setBound(index, text)
+                            Keys.onEscapePressed: { app.filters.undoTyping(); focus = false; app.releaseKeyboard() }
                         }
                         // Wheel adjusts without taking the keyboard from the game; a click lets you type.
                         MouseArea {

@@ -308,6 +308,17 @@ SearchSpec buildSearch(const Item &item, double range)
         prop(u"type_filters"_s, u"ilvl"_s, u"Item level"_s, item.ilvl, normal && item.ilvl >= 75, false, true);
         out.last().bound = useful;
     }
+    // A base with room for another modifier isn't worth the same as one with two that have to fit. The game names the kind
+    // of each modifier; the trade site knows that a magic item has room for one prefix and one suffix.
+    static const QRegularExpression prefix(u"^\\{[^\"\\n]*Prefix Modifier"_s, QRegularExpression::MultilineOption), suffix(u"^\\{[^\"\\n]*Suffix Modifier"_s, QRegularExpression::MultilineOption);
+    if (craftable && item.raw.contains(prefix) != item.raw.contains(suffix)) {
+        Filter f;
+        f.key = u"empty"_s;
+        f.label = u"Empty modifier"_s;
+        f.ids = {u"pseudo.pseudo_number_of_empty_affix_mods"_s};
+        f.craft = true;
+        out << f;
+    }
     if (item.sockets) prop(eq, u"rune_sockets"_s, u"Sockets"_s, item.sockets, item.sockets > normalSockets(item.tradeCategory), false, true);
     if (item.quality > 20) prop(u"type_filters"_s, u"quality"_s, u"Quality"_s, item.quality, normal || magic, false, true);
     if (item.corrupted) toggle(u"corrupted"_s, u"Corrupted"_s, false);
@@ -353,6 +364,7 @@ QJsonObject SearchSpec::toJson() const
             continue;
         }
         QJsonObject value;
+        if (f.key == "empty"_L1) value["min"_L1] = 1;
         if (f.hasValue) value[f.isMin == (f.sign > 0) ? "min"_L1 : "max"_L1] = f.bound * f.sign;
         QJsonArray list;
         for (const QString &id : f.ids) {

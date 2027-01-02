@@ -268,6 +268,55 @@ private slots:
         for (const auto &n : {u"RareItem"_s, u"NormalItem"_s, u"RareJewelPlain"_s})
             for (const Filter &x : buildSearch(item(n), 10).filters) QVERIFY(x.key != "craft"_L1);
     }
+    void emptyModifier()
+    {
+        const QString id = u"pseudo.pseudo_number_of_empty_affix_mods"_s;
+        const QString both = QString::fromUtf8(read(u"items/MagicItem.txt"_s)), one = both.left(both.indexOf(u"{ Suffix"_s));
+        auto rowOf = [](const QVector<Filter> &f) { for (int i = 0; i < f.size(); ++i) if (f[i].key == "empty"_L1) return i; return -1; };
+        QCOMPARE(rowOf(buildSearch(*ItemParser(stats, catalog).parse(both), 10).filters), -1);
+        QCOMPARE(rowOf(buildSearch(item(u"RareItem"_s), 10).filters), -1);
+        // One modifier can have two lines, and is still one.
+        for (const QString &text : {one, one + u"+5 to Strength\n"_s, both.left(both.indexOf(u"{ Prefix"_s)) + both.mid(both.indexOf(u"{ Suffix"_s))}) {
+            SearchSpec s = buildSearch(*ItemParser(stats, catalog).parse(text), 10);
+            FilterModel m;
+            m.reset(s.filters);
+            const int row = rowOf(s.filters);
+            QVERIFY(row > 0 && !s.filters[row].enabled && m.data(m.index(row), FilterModel::ChipRole).toBool());
+            QVERIFY(!QJsonDocument(s.toJson()).toJson().contains(id.toLatin1()));
+            m.toggle(0);                         // Search base
+            s.filters = m.filters;
+            const QJsonArray mods = s.toJson()["query"_L1]["stats"_L1][0]["filters"_L1].toArray();
+            QCOMPARE(mods.size(), 1);
+            QCOMPARE(mods[0]["id"_L1].toString(), id);
+            QCOMPARE(mods[0]["value"_L1]["min"_L1].toInt(), 1);
+            m.toggle(row);                       // can be unticked
+            s.filters = m.filters;
+            QVERIFY(s.toJson()["query"_L1]["stats"_L1][0]["filters"_L1].toArray().isEmpty());
+        }
+    }
+    void typingCounts()
+    {
+        FilterModel m;
+        m.reset(buildSearch(item(u"MagicItem"_s), 10).filters);
+        int row = -1;
+        for (int i = 0; i < m.filters.size(); ++i) if (m.filters[i].hasValue && !m.filters[i].enabled && !m.filters[i].part) row = i;
+        QVERIFY(row >= 0);
+        const double was = m.filters[row].bound;
+        QSignalSpy edited(&m, &FilterModel::edited), changed(&m, &FilterModel::dataChanged);
+        m.startTyping();
+        m.type(row, u""_s);
+        QVERIFY(edited.isEmpty());
+        m.type(row, u"1."_s);
+        QVERIFY(edited.size() == 1 && m.filters[row].enabled && m.filters[row].bound == 1);
+        QCOMPARE(changed.last()[2].value<QList<int>>(), QList<int>{FilterModel::EnabledRole}); // the text stays "1."
+        m.type(row, u"1.5"_s);
+        QCOMPARE(m.filters[row].bound, 1.5);
+        m.undoTyping();
+        QVERIFY(edited.size() == 3 && !m.filters[row].enabled && m.filters[row].bound == was);
+        m.startTyping();
+        m.undoTyping();                          // nothing typed, nothing to search for
+        QCOMPARE(edited.size(), 3);
+    }
     void corruptions()
     {
         StatDb trade;

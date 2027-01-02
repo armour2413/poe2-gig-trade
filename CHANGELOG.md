@@ -3,6 +3,12 @@
 Versions are named after the Path of Exile 2 version they are made for, followed by a build number: `1.0.1-4` is the
 fourth build for Path of Exile 2 1.0.1.
 
+## 1.0.1-11 (2027-01-02)
+
+### Fixed
+- "Search base" on a magic item with a single modifier no longer finds items with two: it asks for an empty modifier.
+- A number you type counts right away, so that "Search trade" appears without pressing Enter first. Esc undoes it.
+
 ## 1.0.1-10 (2027-01-02)
 
 ### Added

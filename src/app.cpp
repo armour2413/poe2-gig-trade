@@ -100,7 +100,7 @@ QVariant FilterModel::data(const QModelIndex &i, int role) const
     case OpenRole: return f.open;
     case HiddenRole: return f.craftOnly && m_before.isEmpty();
     case KindRole: return int(f.kind);
-    case ChipRole: return f.kind == Filter::Toggle || f.group == "type_filters"_L1 || f.key == "rune_sockets"_L1 || f.key == "match"_L1;
+    case ChipRole: return f.kind == Filter::Toggle || f.group == "type_filters"_L1 || f.key == "rune_sockets"_L1 || f.key == "match"_L1 || f.key == "empty"_L1;
     }
     return {};
 }
@@ -111,7 +111,7 @@ QHash<int, QByteArray> FilterModel::roleNames() const
 }
 
 // A total and the modifiers it consists of are alternatives: choosing one side drops the other.
-void FilterModel::enable(int row, bool on)
+void FilterModel::enable(int row, bool on, const QList<int> &roles)
 {
     filters[row].enabled = on;
     int total = row;
@@ -121,7 +121,7 @@ void FilterModel::enable(int row, bool on)
         if (row != total) filters[total].enabled = false;
         else for (int i = total + 1; i <= last; ++i) filters[i].enabled = false;
     }
-    emit dataChanged(index(total), index(last));
+    emit dataChanged(index(total), index(last), roles);
 }
 
 void FilterModel::only(const QVector<int> &rows)
@@ -144,6 +144,7 @@ void FilterModel::unfold(int row)
 void FilterModel::toggle(int row)
 {
     if (row < 0 || row >= filters.size()) return;
+    m_untyped.clear();
     if (filters[row].key == "craft"_L1) searchBase(!filters[row].enabled);
     else enable(row, !filters[row].enabled);
     emit edited();
@@ -174,8 +175,32 @@ void FilterModel::setBound(int row, const QString &text)
     if (!ok || v == f.bound) { emit dataChanged(index(row), index(row)); return; }
     f.bound = v;
     if (f.boundMax > 0) f.boundMax = v;
+    m_untyped.clear();
     enable(row, true);
     emit edited();
+}
+
+void FilterModel::type(int row, const QString &text)
+{
+    if (row < 0 || row >= filters.size()) return;
+    bool ok = false;
+    const double v = QString(text).replace(u',', u'.').toDouble(&ok);
+    Filter &f = filters[row];
+    if (!ok || v == f.bound) return;             // empty, or only a sign so far
+    f.bound = v;
+    if (f.boundMax > 0) f.boundMax = v;
+    enable(row, true, {EnabledRole});
+    emit edited();
+}
+
+void FilterModel::undoTyping()
+{
+    if (m_untyped.size() != filters.size() || filters.isEmpty()) return;
+    bool same = true;
+    for (qsizetype i = 0; i < filters.size(); ++i) same = same && filters[i].bound == m_untyped[i].bound && filters[i].enabled == m_untyped[i].enabled;
+    filters = std::exchange(m_untyped, {});
+    emit dataChanged(index(0), index(int(filters.size()) - 1));
+    if (!same) emit edited();
 }
 
 void FilterModel::nudge(int row, int steps)
