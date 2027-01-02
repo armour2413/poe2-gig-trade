@@ -30,6 +30,7 @@ public:
     void watchDismiss(bool on);                  // Escape + clicks + wheel while an overlay is up
     void focusWindow(quintptr window);
     void focusGame();
+    bool showWindow(const QString &windowClass);  // to the front, with the keyboard; false if there is none yet
     QImage grabWindow() const;                   // XGetImage fallback for screen capture
 signals:
     void hotkey(const QString &name);

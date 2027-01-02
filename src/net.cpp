@@ -1,4 +1,5 @@
 #include "net.h"
+#include "account.h"
 #include <QRegularExpression>
 #include <QTimer>
 #include <QDateTime>
@@ -110,7 +111,10 @@ void RateLimiter::update(const QNetworkReply *reply)
         const Rule &r = rules[order[k]];
         const int mine = int(std::count_if(m_hits.begin(), m_hits.end(), [&](qint64 h) { return h > t - r.window * 1000LL; }));
         // Place unknown hits just outside the next shorter window, where they must have happened.
-        const qint64 at = k ? t - rules[order[k - 1]].window * 1000LL - 1 : t;
+        // Signed in, there are rules for the account and for the IP with windows of the same length.
+        int shorter = k - 1;
+        while (shorter >= 0 && rules[order[shorter]].window == r.window) --shorter;
+        const qint64 at = shorter >= 0 ? t - rules[order[shorter]].window * 1000LL - 1 : t;
         for (int i = mine; i < used[order[k]]; ++i) m_hits << at;
     }
     std::sort(m_hits.begin(), m_hits.end());
@@ -404,6 +408,8 @@ static constexpr qint64 kSearchAge = 15 * 60 * 1000;
 
 TradeApi::TradeApi(QNetworkAccessManager *nam, const PriceDb *prices, QObject *parent) : QObject(parent), m_nam(nam), m_prices(prices) { loadQuotes(); loadSearches(); }
 
+QNetworkRequest TradeApi::request(const QUrl &url) const { return Account::withSession(apiRequest(url), m_session); }
+
 void TradeApi::warmUp() { m_nam->connectToHostEncrypted(u"www.pathofexile.com"_s); }
 
 QString TradeApi::browserUrl() const
@@ -418,6 +424,12 @@ void TradeApi::send(RateLimiter &limiter, int generation, std::function<void()> 
     if (wait <= 0) { limiter.sent(); fn(); return; }
     if (wait > 1000) emit waiting(int((wait + 999) / 1000));
     QTimer::singleShot(std::min<qint64>(wait, 1000), this, [this, &limiter, generation, fn] { send(limiter, generation, fn); });
+}
+
+bool TradeApi::knows(const QJsonObject &query) const
+{
+    const auto known = m_cache.constFind(m_league.toUtf8() + '\n' + QJsonDocument(query).toJson(QJsonDocument::Compact));
+    return known != m_cache.constEnd() && known->complete && now() - known->at < kSearchAge;
 }
 
 void TradeApi::search(const QJsonObject &query)
@@ -442,7 +454,7 @@ void TradeApi::search(const QJsonObject &query)
 
 void TradeApi::doSearch(const QByteArray &body, int gen)
 {
-    QNetworkRequest req = apiRequest(QUrl(kTrade + u"/api/trade2/search/poe2/"_s + QString::fromLatin1(QUrl::toPercentEncoding(m_league))));
+    QNetworkRequest req = request(QUrl(kTrade + u"/api/trade2/search/poe2/"_s + QString::fromLatin1(QUrl::toPercentEncoding(m_league))));
     req.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_s);
     QNetworkReply *r = m_nam->post(req, body);
     connect(r, &QNetworkReply::finished, this, [this, r, body, gen, league = m_league] {
@@ -473,7 +485,7 @@ void TradeApi::fetch(const QByteArray &key, int offset, int gen)
     const Cached c = m_cache.value(key);
     QUrl url(kTrade + u"/api/trade2/fetch/"_s + c.ids.mid(offset, kPage).join(u','));
     url.setQuery(u"query="_s + c.id + u"&realm=poe2"_s);
-    QNetworkReply *r = m_nam->get(apiRequest(url));
+    QNetworkReply *r = m_nam->get(request(url));
     connect(r, &QNetworkReply::finished, this, [this, r, key, offset, gen] {
         r->deleteLater();
         blocked(m_fetchLimit, r);
@@ -523,6 +535,8 @@ void TradeApi::blocked(RateLimiter &limiter, const QNetworkReply *reply)
     const qint64 before = limiter.blockedUntil();
     limiter.update(reply);
     if (limiter.blockedUntil() != before) saveSearches();
+    // The site only hands out a new session if it doesn't know the one it got.
+    if (!m_session.isEmpty() && reply->rawHeader("Set-Cookie").contains("POESESSID=")) emit sessionRefused();
 }
 
 void TradeApi::loadSearches()
@@ -613,7 +627,7 @@ void TradeApi::nextQuote()
         emit quoteFailed(why);
         again(3000);
     };
-    QNetworkRequest req = apiRequest(QUrl(kTrade + u"/api/trade2/search/poe2/"_s + QString::fromLatin1(QUrl::toPercentEncoding(m_league))));
+    QNetworkRequest req = request(QUrl(kTrade + u"/api/trade2/search/poe2/"_s + QString::fromLatin1(QUrl::toPercentEncoding(m_league))));
     req.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_s);
     m_searchLimit.sent();
     QNetworkReply *r = m_nam->post(req, QJsonDocument(wanted.query).toJson(QJsonDocument::Compact));
@@ -629,7 +643,7 @@ void TradeApi::nextQuote()
         QUrl url(kTrade + u"/api/trade2/fetch/"_s + ids.join(u','));
         url.setQuery(u"query="_s + o["id"].toString() + u"&realm=poe2"_s);
         m_fetchLimit.sent();
-        QNetworkReply *f = m_nam->get(apiRequest(url));
+        QNetworkReply *f = m_nam->get(request(url));
         connect(f, &QNetworkReply::finished, this, [this, f, key, total, again, failed] {
             f->deleteLater();
             blocked(m_fetchLimit, f);
@@ -699,7 +713,7 @@ void TradeApi::look(const QJsonObject &query, int pages, double share, SeenHandl
 {
     const int look = ++m_lookGeneration;
     later(m_searchLimit, share, look, [=, this] {
-        QNetworkRequest req = apiRequest(QUrl(kTrade + u"/api/trade2/search/poe2/"_s + QString::fromLatin1(QUrl::toPercentEncoding(m_league))));
+        QNetworkRequest req = request(QUrl(kTrade + u"/api/trade2/search/poe2/"_s + QString::fromLatin1(QUrl::toPercentEncoding(m_league))));
         req.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_s);
         QNetworkReply *r = m_nam->post(req, QJsonDocument(query).toJson(QJsonDocument::Compact));
         connect(r, &QNetworkReply::finished, this, [=, this] {
@@ -721,7 +735,7 @@ void TradeApi::lookFetch(const QStringList &ids, const QString &query, int total
     later(m_fetchLimit, share, look, [=, this] {
         QUrl url(kTrade + u"/api/trade2/fetch/"_s + ids.mid(0, kPage).join(u','));
         url.setQuery(u"query="_s + query + u"&realm=poe2"_s);
-        QNetworkReply *r = m_nam->get(apiRequest(url));
+        QNetworkReply *r = m_nam->get(request(url));
         connect(r, &QNetworkReply::finished, this, [=, this]() mutable {
             r->deleteLater();
             blocked(m_fetchLimit, r);

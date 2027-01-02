@@ -349,6 +349,39 @@ void GameLink::focusWindow(quintptr w)
 
 void GameLink::focusGame() { focusWindow(d->game); }
 
+bool GameLink::showWindow(const QString &windowClass)
+{
+    if (!d->dpy) return false;
+    Atom type;
+    int format;
+    unsigned long n = 0, left;
+    unsigned char *data = nullptr;
+    Window found = 0;
+    if (XGetWindowProperty(d->dpy, d->root, d->clientList, 0, 4096, False, XA_WINDOW, &type, &format, &n, &left, &data) == Success && data) {
+        auto *list = reinterpret_cast<Window *>(data);
+        for (unsigned long i = 0; i < n && !found; ++i) {
+            XClassHint hint{};
+            if (!XGetClassHint(d->dpy, list[i], &hint)) continue;
+            if (hint.res_class && windowClass == QLatin1String(hint.res_class)) found = list[i];
+            if (hint.res_name) XFree(hint.res_name);
+            if (hint.res_class) XFree(hint.res_class);
+        }
+    }
+    if (data) XFree(data);
+    if (!found) return false;
+    // Window managers keep programs from taking the focus, but follow a request made for the user, as a taskbar does (2).
+    XEvent e{};
+    e.xclient.type = ClientMessage;
+    e.xclient.window = found;
+    e.xclient.message_type = d->activeWindow;
+    e.xclient.format = 32;
+    e.xclient.data.l[0] = 2;
+    e.xclient.data.l[1] = CurrentTime;
+    XSendEvent(d->dpy, d->root, False, SubstructureRedirectMask | SubstructureNotifyMask, &e);
+    XFlush(d->dpy);
+    return true;
+}
+
 QImage GameLink::grabWindow() const
 {
     const QRect g = geometry();

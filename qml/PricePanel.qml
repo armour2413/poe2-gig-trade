@@ -330,6 +330,14 @@ Window {
             visible: app.item.searchable ?? false
             width: parent.width
             height: Theme.px(26)
+            Chip {
+                id: searchButton
+                visible: app.toSearch
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Search trade"
+                // Taking the focus applies a number that is still being typed.
+                onClicked: { body.forceActiveFocus(); app.releaseKeyboard(); app.searchNow() }
+            }
             Label {
                 id: median
                 anchors.verticalCenter: parent.verticalCenter
@@ -338,7 +346,7 @@ Window {
                 font.pixelSize: Theme.px(20)
             }
             Label {
-                anchors { left: median.right; leftMargin: app.summary ? Theme.px(10) : 0; right: parent.right; verticalCenter: parent.verticalCenter }
+                anchors { left: app.toSearch ? searchButton.right : median.right; leftMargin: app.toSearch || app.summary ? Theme.px(10) : 0; right: parent.right; verticalCenter: parent.verticalCenter }
                 text: app.status
                 color: Theme.dim
                 font.pixelSize: Theme.px(14)

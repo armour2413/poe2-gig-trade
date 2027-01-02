@@ -3,6 +3,14 @@
 Versions are named after the Path of Exile 2 version they are made for, followed by a build number: `1.0.1-4` is the
 fourth build for Path of Exile 2 1.0.1.
 
+## 1.0.1-10 (2027-01-02)
+
+### Added
+- Setting to search the trade site only when you click "Search trade", to save searches. Prices from poe.ninja, and
+  searches that are still remembered, show at once as before.
+- You can sign in to the trade site from the settings, which allows more complex searches. This opens the site in Firefox,
+  so the app never sees your password.
+
 ## 1.0.1-9 (2027-01-02)
 
 ### Changed

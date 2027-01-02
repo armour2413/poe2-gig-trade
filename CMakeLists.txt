@@ -21,14 +21,15 @@ find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
 pkg_check_modules(TESSERACT REQUIRED IMPORTED_TARGET tesseract)
+pkg_check_modules(SQLITE REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(XLIBS REQUIRED IMPORTED_TARGET x11 xtst xi)
 
 add_library(core STATIC
-  src/app.cpp src/app.h src/capture.cpp src/capture.h src/changelog.cpp src/changelog.h src/gamelink.cpp src/gamelink.h
+  src/account.cpp src/account.h src/app.cpp src/app.h src/capture.cpp src/capture.h src/changelog.cpp src/changelog.h src/gamelink.cpp src/gamelink.h
   src/corruption.cpp src/corruption.h src/gamefont.cpp src/gamefont.h src/identify.cpp src/identify.h src/item.cpp src/item.h src/modinfo.cpp src/modinfo.h src/net.cpp src/net.h src/query.cpp src/query.h src/runepanel.cpp src/runepanel.h src/savedstrings.cpp src/savedstrings.h src/tabletcheck.cpp src/tabletcheck.h src/trend.cpp src/trend.h src/updater.cpp src/updater.h)
 target_include_directories(core PUBLIC src)
 target_compile_options(core PRIVATE -Wall -Wextra)
-target_link_libraries(core PUBLIC Qt6::Gui Qt6::Network Qt6::DBus Qt6::Quick PkgConfig::TESSERACT PkgConfig::XLIBS Threads::Threads ZLIB::ZLIB)
+target_link_libraries(core PUBLIC Qt6::Gui Qt6::Network Qt6::DBus Qt6::Quick PkgConfig::TESSERACT PkgConfig::XLIBS PkgConfig::SQLITE Threads::Threads ZLIB::ZLIB)
 
 qt_add_resources(RESOURCES resources.qrc)
 add_executable(poe2-gig-trade src/main.cpp ${RESOURCES})

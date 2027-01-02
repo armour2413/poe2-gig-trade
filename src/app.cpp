@@ -56,6 +56,7 @@ void Config::load()
     for (auto it = moved.begin(); it != moved.end(); ++it)
         if (const QJsonArray at = it->toArray(); at.size() == 2) places[it.key()] = {std::clamp(at[0].toDouble(), 0.0, 1.0), std::clamp(at[1].toDouble(), 0.0, 1.0)};
     autoUpdate = o["autoUpdate"].toBool(autoUpdate);
+    autoSearch = o["autoSearch"].toBool(autoSearch);
     alerts = o["convertAlerts"].toBool(alerts);
     range = std::clamp(o["searchRangePercent"].toDouble(range), 0.0, 50.0);
 }
@@ -68,7 +69,7 @@ void Config::save() const
     QSaveFile f(path());
     if (!f.open(QIODevice::WriteOnly)) { qWarning("cannot write %s", qPrintable(path())); return; }
     f.write(QJsonDocument(QJsonObject{{"league"_L1, league}, {"priceKey"_L1, priceKey}, {"expeditionKey"_L1, expeditionKey}, {"settingsKey"_L1, settingsKey}, {"stringsKey"_L1, stringsKey}, {"listing"_L1, listing}, {"currency"_L1, currency},
-                                      {"windowTitle"_L1, windowTitle}, {"seenVersion"_L1, seenVersion}, {"searchRangePercent"_L1, range}, {"convertAlerts"_L1, alerts}, {"autoUpdate"_L1, autoUpdate}, {"stringsGroup"_L1, stringsGroup}, {"windowPositions"_L1, moved}}).toJson());
+                                      {"windowTitle"_L1, windowTitle}, {"seenVersion"_L1, seenVersion}, {"searchRangePercent"_L1, range}, {"autoSearch"_L1, autoSearch}, {"convertAlerts"_L1, alerts}, {"autoUpdate"_L1, autoUpdate}, {"stringsGroup"_L1, stringsGroup}, {"windowPositions"_L1, moved}}).toJson());
     f.commit();
 }
 
@@ -203,8 +204,8 @@ App::App(QObject *parent) : QObject(parent), m_data(&m_nam), m_prices(&m_nam), m
     m_rescan.setSingleShot(true);
     connect(&m_data, &TradeData::changed, this, &App::applyData);
     connect(&m_data, &TradeData::failed, this, [this](const QString &e) { if (m_catalog.bases.isEmpty()) emit notify(u"Could not load trade data: "_s + e); });
-    connect(&m_filters, &FilterModel::edited, this, [this] { m_debounce.start(1000); });
-    connect(&m_debounce, &QTimer::timeout, this, &App::search);
+    connect(&m_filters, &FilterModel::edited, this, [this] { m_debounce.start(config.autoSearch ? 1000 : 0); });
+    connect(&m_debounce, &QTimer::timeout, this, [this] { search(false); });
     connect(&m_rescan, &QTimer::timeout, this, [this] { scanRewards(Scan::Refresh); });
     // The game can close the panel without a click (walking away), so keep looking while labels are up.
     m_watch.setInterval(250);
@@ -215,8 +216,18 @@ App::App(QObject *parent) : QObject(parent), m_data(&m_nam), m_prices(&m_nam), m
         qInfo("no item text arrived; nothing under the cursor?");
     });
     connect(&m_api, &TradeApi::started, this, [this] { m_listings.clear(); m_summary.clear(); setStatus(u"Searching…"_s, true); });
+    connect(&m_account, &Account::changed, this, [this] { m_api.setSession(m_account.session()); emit changed(); });
+    m_signInWindow.setInterval(250);
+    connect(&m_signInWindow, &QTimer::timeout, this, [this] {
+        if (!m_account.signingIn() || !m_game || m_game->showWindow(Account::windowClass())) { m_signInWindow.stop(); return; }
+        if (m_clock.elapsed() < 20000) return;
+        m_signInWindow.stop();
+        emit notify(u"The sign-in window didn't come to the front. Look for a Firefox window behind the game."_s);
+    });
+    connect(&m_account, &Account::notify, this, &App::notify);
+    connect(&m_api, &TradeApi::sessionRefused, &m_account, &Account::check);
     connect(&m_api, &TradeApi::waiting, this, [this](int s) { setStatus(u"Trade site rate limit, continuing in %1s"_s.arg(s), true); });
-    connect(&m_api, &TradeApi::failed, this, [this](const QString &e) { setStatus(e, false); });
+    connect(&m_api, &TradeApi::failed, this, [this](const QString &e) { m_toSearch = !config.autoSearch; setStatus(e, false); });
     connect(&m_api, &TradeApi::results, this, [this](const QVariantList &l, int total, bool complete) {
         if (m_listings.isEmpty()) qInfo("listings after %lld ms (%d total)", m_clock.isValid() ? m_clock.elapsed() : -1LL, total);
         m_listings = l;
@@ -289,11 +300,12 @@ bool App::start(QString *error)
     connect(&m_updater, &Updater::installed, this, [this] { m_restart.start(1000); });
     connect(&m_restart, &QTimer::timeout, this, [this] {
         // Never take something off the screen, or swallow a key press that is being worked on.
-        if (m_priceVisible || m_settingsVisible || m_stringsVisible || m_changelogVisible || m_cacheVisible || m_rewardsVisible || m_waitingCopy || m_scanning || m_keyboard) return;
+        if (m_priceVisible || m_settingsVisible || m_stringsVisible || m_changelogVisible || m_cacheVisible || m_rewardsVisible || m_waitingCopy || m_scanning || m_keyboard || m_account.signingIn()) return;
         m_restart.stop();
         emit restartWanted();
     });
     if (config.autoUpdate) m_updater.check();
+    m_account.load();
     m_strings.load();
     emit stringsEdited();
     connect(m_game.get(), &GameLink::hotkey, this, &App::onHotkey);
@@ -489,12 +501,12 @@ void App::showItem(const QString &text, bool place)
     m_listings.clear();
     m_summary.clear();
     m_status.clear();
-    m_busy = false;
+    m_busy = m_toSearch = false;
     m_priceVisible = true;
     emit resultsChanged();
     emit changed();
     updateWatch();
-    if (!priceList) search();
+    if (!priceList) search(false);
 }
 
 QVariantList App::uniqueChoices() const
@@ -516,7 +528,13 @@ void App::chooseUnique(const QString &name)
     showItem(QString(m_itemText), false);
 }
 
-void App::search()
+void App::searchNow()
+{
+    m_debounce.stop();
+    search(true);
+}
+
+void App::search(bool asked)
 {
     if (!m_priceVisible || !m_spec.searchable || m_league.isEmpty()) return;
     if (m_uniques.size() > 1 && m_spec.item.name.isEmpty()) return; // first it has to be known which one it is
@@ -529,7 +547,14 @@ void App::search()
         query.withCorruption = m_corruptions[m_shownCorruption].ids;
         query.minSockets = m_corruptions[m_shownCorruption].sockets;
     }
-    m_api.search(query.toJson());
+    const QJsonObject json = query.toJson();
+    m_toSearch = !asked && !config.autoSearch && !m_api.knows(json);
+    if (m_toSearch) {
+        m_api.cancel();                           // what is shown belongs to other filters
+        m_listings.clear();
+        m_summary.clear();
+        setStatus(u"Not searched yet"_s, false);
+    } else m_api.search(json);
     // With modifiers left open, the cheapest listings are those that lack the good one: a lower limit, not the price.
     int ticked = 0, match = 0;
     for (const Filter &f : m_spec.filters) {
@@ -861,16 +886,18 @@ void App::showSurveyRow(int index)
         putIntoGame(text, true);
         return;
     }
+    bool asked = true;
     if (!m_corruptions.isEmpty()) {
         if (index < 0 || index >= m_corruptions.size()) return;
         m_shownCorruption = m_shownCorruption == index ? -1 : index; // a second click goes back
+        asked = m_shownCorruption >= 0;
         updateCorruptions();
     } else {
         if (index < 0 || index >= m_modPairs.size()) return;
         m_filters.only({m_modPairs[index].first, m_modPairs[index].second});
     }
     m_debounce.stop();
-    search();
+    search(asked);
 }
 
 void App::closePanel()
@@ -901,7 +928,7 @@ void App::cycleListing()
     config.listing = config.listing == "securable"_L1 ? u"available"_s : config.listing == "available"_L1 ? u"any"_s : u"securable"_s;
     saveConfig();
     emit changed();
-    search();
+    search(false);
 }
 
 // ---------------------------------------------------------------- settings
@@ -1120,6 +1147,33 @@ void App::setAutoUpdate(bool on)
     saveConfig();
     emit changed();
     if (on) m_updater.check();
+}
+
+void App::setAutoSearch(bool on)
+{
+    if (on == config.autoSearch) return;
+    config.autoSearch = on;
+    if (on && m_toSearch) m_research = true;      // once the settings are closed
+    saveConfig();
+    emit changed();
+}
+
+QVariantMap App::account() const
+{
+    return {{u"signedIn"_s, m_account.signedIn()}, {u"signingIn"_s, m_account.signingIn()}, {u"name"_s, m_account.name()}, {u"note"_s, m_account.note()}};
+}
+
+void App::signIn()
+{
+    m_account.signIn();
+    if (m_account.signingIn()) showSignIn();
+}
+
+void App::showSignIn()
+{
+    closeAll();
+    m_clock.start();
+    m_signInWindow.start();
 }
 
 void App::setAlerts(bool on)
@@ -1370,7 +1424,7 @@ void App::closeSettings()
     emit changed();
     updateWatch();
     if (m_priceVisible && m_rebuild) showItem(QString(m_itemText), false);
-    else if (m_priceVisible && m_research && m_itemInfo.value(u"searchable"_s).toBool()) search();
+    else if (m_priceVisible && m_research && m_itemInfo.value(u"searchable"_s).toBool()) search(false);
     m_rebuild = m_research = false;
 }
 

@@ -1,8 +1,10 @@
+#include "account.h"
 #include "app.h"
 #include "gamelink.h"
 #include "gamefont.h"
 #include "modinfo.h"
 #include "tabletcheck.h"
+#include <QNetworkProxy>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
@@ -10,6 +12,7 @@
 #include <QPainter>
 #include <QSignalSpy>
 #include <QtTest>
+#include <sqlite3.h>
 
 using namespace Qt::StringLiterals;
 
@@ -42,10 +45,18 @@ private:
 class FakeSite : public QNetworkAccessManager {
 public:
     int searches = 0, fetches = 0, status = 200;
+    QByteArray cookie, good;                     // what came last; the session that is signed in
+    int asked = 0;
     QList<std::pair<QByteArray, QByteArray>> headers;
 protected:
     QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *) override
     {
+        cookie = request.rawHeader("Cookie");
+        if (request.url().path() == "/api/profile"_L1) {
+            ++asked;
+            const bool in = !good.isEmpty() && cookie == "POESESSID=" + good;
+            return new FakeReply(request, in ? R"({"uuid":"1","name":"Exile#1234"})" : R"({"error":{"code":8}})", status != 200 ? status : in ? 200 : 401, headers, this);
+        }
         if (op == PostOperation) { ++searches; return new FakeReply(request, R"({"id":"Q","total":1,"result":["a"]})", status, headers, this); }
         ++fetches;
         return new FakeReply(request, R"({"result":[{"listing":{"price":{"currency":"divine","amount":2},"account":{"name":"x"}},"item":{"ilvl":80}}]})", status, headers, this);
@@ -965,6 +976,198 @@ private slots:
         api.cancel();
         QDir(cacheDir()).removeRecursively();
         QStandardPaths::setTestModeEnabled(false);
+    }
+    void searchOnClick()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QDir(cacheDir()).removeRecursively();
+        QFile::remove(Config::path());
+        const QString text = QString::fromUtf8(read(u"items/RareWithImplicit.txt"_s));
+        {
+            App app;
+            app.network()->setProxy(QNetworkProxy(QNetworkProxy::HttpProxy, u"127.0.0.1"_s, 1)); // nothing gets out
+            app.setLeague(u"L"_s);
+            QSignalSpy started(&app.api(), &TradeApi::started);
+            app.showItem(text);
+            QVERIFY(started.size() == 1 && !app.toSearch());
+            app.closePanel();
+            app.setAutoSearch(false);
+        }
+        {
+            App app;                             // a new one, as the second search of the same one would have to wait
+            app.config.load();
+            app.network()->setProxy(QNetworkProxy(QNetworkProxy::HttpProxy, u"127.0.0.1"_s, 1));
+            app.setLeague(u"L"_s);
+            QSignalSpy started(&app.api(), &TradeApi::started), failed(&app.api(), &TradeApi::failed);
+            app.showItem(text);
+            QVERIFY(started.isEmpty() && app.toSearch() && !app.busy());
+            app.cycleListing();                  // neither does a change search
+            QVERIFY(started.isEmpty() && app.toSearch());
+            app.searchNow();
+            QVERIFY(started.size() == 1 && !app.toSearch());
+            QVERIFY(failed.wait(5000));
+            QVERIFY(app.toSearch());             // to try again
+            app.openSettings();
+            app.setAutoSearch(true);
+            app.closeSettings();
+            QVERIFY(started.size() == 2 && !app.toSearch());
+            app.setAutoSearch(false);
+            app.closePanel();
+        }
+        Config c;
+        c.load();
+        QVERIFY(!c.autoSearch);
+        // What is known shows without a click.
+        FakeSite site;
+        PriceDb prices(nullptr);
+        TradeApi api(&site, &prices);
+        api.setLeague(u"L"_s);
+        QSignalSpy results(&api, &TradeApi::results);
+        const QJsonObject query{{"query"_L1, QJsonObject{{"type"_L1, u"X"_s}}}};
+        QVERIFY(!api.knows(query));
+        api.search(query);
+        QVERIFY(results.wait(2000));
+        QVERIFY(api.knows(query) && !api.browserUrl().isEmpty());
+        api.cancel();
+        QVERIFY(api.browserUrl().isEmpty());
+        QFile::remove(Config::path());
+        QDir(cacheDir()).removeRecursively();
+        QStandardPaths::setTestModeEnabled(false);
+    }
+    // As Firefox writes it, without compressing anything.
+    static QByteArray packed(const QByteArray &text)
+    {
+        QByteArray out("mozLz40\0", 8);
+        for (int i = 0; i < 4; ++i) out += char(text.size() >> (8 * i));
+        out += char(0xf0);
+        qsizetype n = text.size() - 15;
+        for (; n >= 255; n -= 255) out += char(255);
+        return out + char(n) + text;
+    }
+    static QByteArray cookies(const QByteArray &host, const QByteArray &session) { return packed(R"({"windows":[],"cookies":[{"host":"other.com","name":"POESESSID","value":"ffffffffffffffffffffffffffffffff"},{"host":")" + host + R"(","name":"POESESSID","value":")" + session + R"("}]})"); }
+    void firefoxFiles()
+    {
+        // "abcabcabcabc!": three plain, nine copied from three back, one plain
+        const QByteArray lz = QByteArray("mozLz40\0\x0d\0\0\0", 12) + QByteArray("\x35" "abc" "\x03\0" "\x10" "!", 8);
+        QCOMPARE(Account::unpack(lz), QByteArray("abcabcabcabc!"));
+        for (qsizetype n = 0; n < lz.size(); ++n) QVERIFY(Account::unpack(lz.left(n)).isEmpty());
+        QByteArray far = lz;
+        far[16] = 9;                             // from before the start
+        QVERIFY(Account::unpack(far).isEmpty());
+        QCOMPARE(Account::unpack(packed(QByteArray(1000, 'x'))), QByteArray(1000, 'x'));
+
+        const QByteArray a(32, 'a'), b(32, 'b');
+        QTemporaryDir profile;
+        QVERIFY(Account::sessionIn(profile.path()).isEmpty());
+        sqlite3 *db = nullptr;
+        QCOMPARE(sqlite3_open(QFile::encodeName(profile.filePath(u"cookies.sqlite"_s)).constData(), &db), SQLITE_OK);
+        // Left open and not written back, as by a browser that runs.
+        const QByteArray sql = "PRAGMA journal_mode=WAL; CREATE TABLE moz_cookies(name, value, host, lastAccessed);"
+                               "INSERT INTO moz_cookies VALUES('POESESSID','" + b + "','evil.com',9),('POESESSID','bad value','.pathofexile.com',8),('POESESSID','" + a + "','.pathofexile.com',1)";
+        QCOMPARE(sqlite3_exec(db, sql.constData(), nullptr, nullptr, nullptr), SQLITE_OK);
+        QCOMPARE(Account::sessionIn(profile.path()), a);
+        sqlite3_close(db);
+        QVERIFY(QDir(profile.path()).mkdir(u"sessionstore-backups"_s));
+        QFile f(profile.filePath(u"sessionstore-backups/recovery.jsonlz4"_s));
+        QVERIFY(f.open(QIODevice::WriteOnly) && f.write(cookies(".pathofexile.com", b)) > 0);
+        f.close();
+        QCOMPARE(Account::sessionIn(profile.path()), b);
+    }
+    void sessionGoesOnlyToTheSite()
+    {
+        const QByteArray s(32, 'a');
+        QCOMPARE(Account::withSession(QNetworkRequest(QUrl(u"https://www.pathofexile.com/api/x"_s)), s).rawHeader("Cookie"), "POESESSID=" + s);
+        for (const QString &url : {u"http://www.pathofexile.com/"_s, u"https://poe.ninja/"_s, u"https://www.pathofexile.com.evil.com/"_s, u"https://web.poecdn.com/"_s})
+            QVERIFY(!Account::withSession(QNetworkRequest(QUrl(url)), s).hasRawHeader("Cookie"));
+
+        QStandardPaths::setTestModeEnabled(true);
+        QDir(cacheDir()).removeRecursively();
+        FakeSite site;
+        PriceDb prices(nullptr);
+        TradeApi api(&site, &prices);
+        api.setLeague(u"L"_s);
+        QSignalSpy results(&api, &TradeApi::results), refused(&api, &TradeApi::sessionRefused);
+        api.setSession(s);
+        api.search({{"a"_L1, 1}});
+        QVERIFY(results.wait(2000));
+        QVERIFY(site.cookie == "POESESSID=" + s && refused.isEmpty()); // the listings too
+        QDir(cacheDir()).removeRecursively();
+        QStandardPaths::setTestModeEnabled(false);
+    }
+    void signingIn()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QFile::remove(Account::path());
+        const QByteArray path = qgetenv("PATH"), anyone(32, 'a'), mine(32, 'b');
+        // A browser that has a session from the start, and is signed in when the test says so.
+        QTemporaryDir bin;
+        auto write = [](const QString &name, const QByteArray &data) { QFile f(name); return f.open(QIODevice::WriteOnly) && f.write(data) == data.size() && f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner); };
+        QVERIFY(write(bin.filePath(u"anyone"_s), cookies(".pathofexile.com", anyone)) && write(bin.filePath(u"mine"_s), cookies(".pathofexile.com", mine)));
+        QVERIFY(write(bin.filePath(u"firefox"_s), "#!/bin/bash\nd=\"$6/sessionstore-backups\"; mkdir -p \"$d\"; here=$(dirname \"$0\"); cp \"$here/anyone\" \"$d/recovery.jsonlz4\"\n"
+                                                 "while sleep 0.05; do [ -e \"$here/close\" ] && exit; [ -e \"$here/in\" ] && cp \"$here/mine\" \"$d/recovery.jsonlz4\"; done\n"));
+        qputenv("PATH", QFile::encodeName(bin.path()) + ':' + path);
+        const QString profile = Account::findBrowser().profile;
+        if (!Account::findBrowser().program.startsWith(bin.path())) { qputenv("PATH", path); QStandardPaths::setTestModeEnabled(false); QSKIP("Firefox is a snap here"); }
+        FakeSite site;
+        site.good = mine;
+        {
+            Account a(&site);
+            a.signIn();
+            QVERIFY(a.signingIn() && QFileInfo::exists(profile + u"/user.js"_s));
+            QTRY_COMPARE_WITH_TIMEOUT(site.asked, 1, 4000);
+            QTest::qWait(50);
+            QVERIFY(a.signingIn() && !a.signedIn()); // a session, but anyone's
+            QVERIFY(write(bin.filePath(u"in"_s), "1"));
+            QTRY_VERIFY_WITH_TIMEOUT(a.signedIn(), 9000);
+            QVERIFY(!a.signingIn() && a.session() == mine && a.name() == "Exile#1234"_L1);
+            QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(profile), 4000); // closed, and nothing left behind
+            QCOMPARE(QFileInfo(Account::path()).permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther), QFileDevice::Permissions());
+        }
+        QVERIFY(QFile::remove(bin.filePath(u"in"_s)));
+        {
+            Account a(&site);                    // after a restart
+            a.load();
+            QVERIFY(a.signedIn());
+            QTest::qWait(50);
+            QVERIFY(a.signedIn());
+        }
+        {
+            site.status = 503;                   // says nothing about the session
+            Account a(&site);
+            a.load();
+            QTest::qWait(50);
+            QVERIFY(a.signedIn());
+            site.status = 200;
+        }
+        {
+            site.good.clear();                   // it ran out
+            Account a(&site);
+            QSignalSpy told(&a, &Account::notify);
+            a.load();
+            QTRY_VERIFY(!a.signedIn());
+            QVERIFY(told.size() == 1 && !QFileInfo::exists(Account::path()));
+            // The browser is closed without signing in.
+            QVERIFY(write(bin.filePath(u"close"_s), "1"));
+            a.signIn();
+            QTRY_VERIFY(!a.signingIn());
+            QVERIFY(!a.signedIn() && !a.note().isEmpty() && !QFileInfo::exists(profile));
+            QVERIFY(QFile::remove(bin.filePath(u"close"_s)));
+            a.signIn();
+            a.cancel();
+            QVERIFY(!a.signingIn());
+            QTRY_VERIFY(!QFileInfo::exists(profile));
+        }
+        qputenv("PATH", path);
+        QStandardPaths::setTestModeEnabled(false);
+    }
+    void accountAndIpLimits()
+    {
+        RateLimiter limit;
+        const QList<std::pair<QByteArray, QByteArray>> headers{{"X-Rate-Limit-Rules", "Account,Ip"}, {"X-Rate-Limit-Account", "5:10:60,30:300:1800"}, {"X-Rate-Limit-Account-State", "0:10:0,0:300:0"},
+                                                               {"X-Rate-Limit-Ip", "5:10:60,30:300:1800"}, {"X-Rate-Limit-Ip-State", "0:10:0,30:300:0"}};
+        const FakeReply reply(QNetworkRequest(), {}, 200, headers, nullptr);
+        limit.update(&reply);
+        QVERIFY(limit.waitMs() > 60 * 1000);     // used up by someone else with this IP
     }
     void backgroundLeavesRoom()
     {

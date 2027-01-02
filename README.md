@@ -13,7 +13,7 @@ A small, native Path of Exile 2 price checker for Linux. Hover an item, press a 
 The keys also appear at the top of the game for a few seconds when the app starts.
 
 In the price panel, click a stat to include or exclude it. Scroll over a number to change it, or click it to type.
-The search repeats by itself.
+The search repeats by itself, unless you turned automatic searches off: then click "Search trade".
 The badges show each modifier's tier, T1 being the best; totals show the tiers of the modifiers they consist of.
 A total such as "total Elemental Resistance" unfolds with a click on ▾, to search for single resistances instead.
 
@@ -86,6 +86,7 @@ saved to `~/.config/poe2-gig-trade/config.json`. If you edit that file by hand, 
 | League | `league` | `auto` follows the current challenge league, or a league name |
 | Listings to search | `listing` | `securable` instant buyout, `available` plus in-person, `any` includes offline |
 | Search below my rolls by | `searchRangePercent` | 0 to 50 |
+| Search the trade site automatically | `autoSearch` | `true`, or `false` to search only when you click "Search trade". Prices that are still remembered show at once either way |
 | Tell me when to convert currency | `convertAlerts` | `true` or `false` |
 | Update when the app starts | `autoUpdate` | `true` or `false` |
 | Hotkeys | `priceKey`, `expeditionKey`, `stringsKey`, `settingsKey` | Active only in the game. Nearly any key works; keys you type with need `Ctrl` or `Alt`. The file uses X11 key names: `Ctrl+Tab`, `Alt+space`, `Ctrl+Prior` (Page Up) |
@@ -99,7 +100,8 @@ and how much room it takes. The files are in `~/.cache/poe2-gig-trade`.
   median of the ten cheapest listings, because the very cheapest are often bait.
 - **The trade site allows only so many searches**, at the time of writing 30 in 5 minutes and 300 in 6 hours per IP address,
   shared with your browser and other tools. The app waits before it would exceed that. To need fewer, it remembers every price
-  check for 15 minutes, and its longer checks leave half of the searches to your price checks.
+  check for 15 minutes, and its longer checks leave half of the searches to your price checks. If you still run into the
+  limit, turn off automatic searches in the settings.
 - **If `Ctrl+E` finds nothing**, the screenshot it looked at is kept in `~/.cache/poe2-gig-trade/last-miss.png` (never sent
   anywhere).
 - **Expedition gems** also come from the trade site, because poe.ninja doesn't list them. They fill in one by one in the
@@ -164,7 +166,19 @@ leagues, before trading costs:
 The opposite, selling chaos after it jumped, was a coin flip (21 of 42), so there is no hint for it. Past leagues are no
 guarantee for this one. Standard and Hardcore get no hints.
 
-Screenshots are read on your computer and never uploaded. No account or cookie is needed.
+Screenshots are read on your computer and never uploaded. No account is needed.
+
+### Signing in to the trade site
+
+The trade site allows more complex searches if you are signed in. It may also count searches differently, but not
+necessarily allow more of them. "Sign in" in the settings opens the site's own login page in Firefox, in a separate profile
+that is deleted afterwards. The app never sees your password and doesn't touch your normal Firefox profile. It takes only
+the session (`POESESSID`) and closes that window.
+
+- The session is kept in `~/.local/share/poe2-gig-trade/session.json`, readable only by your user, and is sent only to
+  `www.pathofexile.com`. Treat that file like a password: it gives access to your account on the website.
+- "Sign out" deletes it from your computer. To end the session everywhere, log out on the website or change your password.
+- Grinding Gear Games has no official way for apps to use the trade site with an account, so this is at your own risk.
 
 ## Tests
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "account.h"
 #include "changelog.h"
 #include "corruption.h"
 #include "identify.h"
@@ -35,6 +36,7 @@ struct Config {
     QHash<QString, QPointF> places;              // windows that were moved: 0 to 1, as a share of the game's size
     QString seenVersion;                         // whose changelog was shown
     double range = 10;
+    bool autoSearch = true;                      // ask the trade site without a click
     bool alerts = true;                          // tell when converting currency looks worthwhile
     QVector<QPair<QString, QString *>> hotkeys() { return {{QStringLiteral("price"), &priceKey}, {QStringLiteral("expedition"), &expeditionKey}, {QStringLiteral("strings"), &stringsKey}, {QStringLiteral("settings"), &settingsKey}}; }
     static QString path();
@@ -77,6 +79,7 @@ class App : public QObject {
     Q_PROPERTY(QString status READ status NOTIFY resultsChanged)
     Q_PROPERTY(QString summary READ summary NOTIFY resultsChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY resultsChanged)
+    Q_PROPERTY(bool toSearch READ toSearch NOTIFY resultsChanged)
     Q_PROPERTY(bool canOpen READ canOpen NOTIFY resultsChanged)
     Q_PROPERTY(QVariantMap survey READ survey NOTIFY surveyChanged)
     Q_PROPERTY(QString league READ league NOTIFY changed)
@@ -86,6 +89,8 @@ class App : public QObject {
     Q_PROPERTY(QStringList leagues READ leagues NOTIFY leaguesChanged)
     Q_PROPERTY(QString currency READ currency NOTIFY changed)
     Q_PROPERTY(double searchRange READ searchRange NOTIFY changed)
+    Q_PROPERTY(bool autoSearch READ autoSearch NOTIFY changed)
+    Q_PROPERTY(QVariantMap account READ account NOTIFY changed)
     Q_PROPERTY(bool alerts READ alerts NOTIFY changed)
     Q_PROPERTY(QVariantMap keys READ keys NOTIFY changed)
     Q_PROPERTY(QString settingsNote READ settingsNote NOTIFY changed)
@@ -129,6 +134,8 @@ public:
     QString status() const { return m_status; }
     QString summary() const { return m_summary; }
     bool busy() const { return m_busy; }
+    bool toSearch() const { return m_toSearch; } // the search waits for a click
+    Q_INVOKABLE void searchNow();
     bool canOpen() const { return !m_api.browserUrl().isEmpty(); }
     QVariantMap survey() const { return m_survey; }
     QString league() const { return m_league; }
@@ -146,6 +153,12 @@ public:
     QRect settingsArea() const { return m_settings.area; }
     QString currency() const { return config.currency; }
     double searchRange() const { return config.range; }
+    bool autoSearch() const { return config.autoSearch; }
+    QVariantMap account() const;                 // { signedIn, signingIn, name, note }
+    Q_INVOKABLE void signIn();
+    Q_INVOKABLE void showSignIn();               // its window to the front, as soon as there is one
+    Q_INVOKABLE void cancelSignIn() { m_account.cancel(); }
+    Q_INVOKABLE void signOut() { m_account.signOut(); }
     bool alerts() const { return config.alerts; }
     QVariantMap keys();
     QString settingsNote() const { return m_settingsNote; }
@@ -155,6 +168,7 @@ public:
     Q_INVOKABLE void selectCurrency(const QString &currency);
     Q_INVOKABLE void selectListing(const QString &listing);
     Q_INVOKABLE void setSearchRange(double percent);
+    Q_INVOKABLE void setAutoSearch(bool on);
     Q_INVOKABLE void setAlerts(bool on);
     Q_INVOKABLE bool setHotkey(const QString &name, int key, int modifiers, int keycode = 0);
 
@@ -238,7 +252,7 @@ signals:
 private:
     void onHotkey(const QString &name);
     void onClipboard();
-    void search();
+    void search(bool asked);                     // not asked for: only if that is wanted, or if the answer is known
     void closeAll();
     void saveConfig();
     void updateItemPrice();
@@ -284,6 +298,7 @@ private:
     TradeData m_data;
     PriceDb m_prices;
     TradeApi m_api;
+    Account m_account{&m_nam};
     StatDb m_stats;
     ItemCatalog m_catalog;
     NameMatcher m_names;
@@ -309,7 +324,7 @@ private:
     bool m_checkStarted = false;
     int m_checkWait = 0;                         // seconds, for the rate limit
     int m_shownCorruption = -1;                  // the one that is being searched for
-    QTimer m_copyTimeout, m_debounce, m_rescan, m_watch, m_copyPoll, m_market, m_welcome;
+    QTimer m_copyTimeout, m_debounce, m_rescan, m_watch, m_copyPoll, m_market, m_welcome, m_signInWindow;
     QElapsedTimer m_clock;
     QString m_league, m_status, m_summary, m_rewardNote;
     QString m_itemText, m_settingsNote, m_historyUnit;
@@ -341,5 +356,5 @@ private:
     QVector<RewardRow> m_rewardRows;
     double m_rewardScale = 1;
     double m_scale = 1;
-    bool m_priceVisible = false, m_rewardsVisible = false, m_busy = false, m_waitingCopy = false, m_scanning = false, m_keyboard = false;
+    bool m_priceVisible = false, m_rewardsVisible = false, m_busy = false, m_toSearch = false, m_waitingCopy = false, m_scanning = false, m_keyboard = false;
 };

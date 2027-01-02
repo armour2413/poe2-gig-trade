@@ -106,9 +106,11 @@ class TradeApi : public QObject {
 public:
     TradeApi(QNetworkAccessManager *nam, const PriceDb *prices, QObject *parent = nullptr);
     void setLeague(const QString &league) { m_league = league; }
+    void setSession(const QByteArray &session) { m_session = session; } // signed in; empty: as anyone
     void warmUp();
     void search(const QJsonObject &query);
-    void cancel() { ++m_generation; }
+    void cancel() { ++m_generation; m_queryId.clear(); }
+    bool knows(const QJsonObject &query) const;  // search() answers it without asking the site
     int searchesKept() const;                    // those that are answered without asking again
     int quotesKept() const;                      // of all leagues
     QString browserUrl() const;
@@ -139,7 +141,10 @@ signals:
     void waiting(int seconds);
     void results(const QVariantList &listings, int total, bool complete);
     void failed(const QString &message);
+    void sessionRefused();
 private:
+    QNetworkRequest request(const QUrl &url) const;
+    QByteArray m_session;
     struct Cached { QString id; QStringList ids; int total = 0; QVariantList listings; bool complete = false; qint64 at = 0; int fetched = 0; };
     void loadSearches();
     void saveSearches() const;

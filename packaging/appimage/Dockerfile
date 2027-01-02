@@ -6,7 +6,7 @@ RUN apt-get -o Acquire::Max-FutureTime=86400 update && apt-get install -y --no-i
       ca-certificates curl file g++ cmake ninja-build pkg-config binutils \
       qt6-base-dev qt6-declarative-dev qt6-declarative-dev-tools libqt6svg6-dev libgl-dev \
       qml6-module-qtquick qml6-module-qtquick-window qml6-module-qtqml qml6-module-qtqml-models qml6-module-qtqml-workerscript \
-      libtesseract-dev tesseract-ocr-eng libx11-dev libxtst-dev libxi-dev zlib1g-dev \
+      libtesseract-dev tesseract-ocr-eng libx11-dev libxtst-dev libxi-dev zlib1g-dev libsqlite3-dev \
   && rm -rf /var/lib/apt/lists/*
 
 # Packaging tools: fixed versions, checked, and unpacked because containers have no FUSE.

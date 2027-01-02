@@ -100,6 +100,42 @@ Window {
         }
 
         Choice {
+            title: "Search the trade site automatically"
+            current: app.autoSearch ? "on" : "off"
+            options: [{ value: "on", label: "On" }, { value: "off", label: "Only when I click" }]
+            onPicked: v => app.setAutoSearch(v === "on")
+        }
+        Column {
+            width: parent.width
+            spacing: Theme.px(4)
+            Item {
+                width: parent.width; height: Theme.px(25)
+                Label {
+                    anchors { left: parent.left; right: accountChip.left; rightMargin: Theme.px(8); verticalCenter: parent.verticalCenter }
+                    elide: Text.ElideRight
+                    text: app.account.signingIn ? "Signing in…" : app.account.signedIn ? "Trade site: " + (app.account.name || "signed in") : "Trade site account"
+                }
+                Chip {
+                    visible: app.account.signingIn
+                    anchors { right: accountChip.left; rightMargin: Theme.px(6); verticalCenter: parent.verticalCenter }
+                    text: "Show window"
+                    onClicked: app.showSignIn()
+                }
+                Chip {
+                    id: accountChip
+                    anchors { right: parent.right; verticalCenter: parent.verticalCenter }
+                    text: app.account.signingIn ? "Cancel" : app.account.signedIn ? "Sign out" : "Sign in"
+                    onClicked: app.account.signingIn ? app.cancelSignIn() : app.account.signedIn ? app.signOut() : app.signIn()
+                }
+            }
+            Hint {
+                text: app.account.note || "Not needed. Allows more complex searches. Opens Firefox to sign in."
+                visible: !app.account.signedIn && !app.account.signingIn
+                color: app.account.note ? Theme.warn : Theme.dim
+            }
+        }
+
+        Choice {
             title: "Tell me when to convert currency"
             current: app.alerts ? "on" : "off"
             options: [{ value: "on", label: "On" }, { value: "off", label: "Off" }]
