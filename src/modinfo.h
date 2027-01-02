@@ -11,6 +11,7 @@ public:
     struct Tier { int tier = 0; double lo = 0, hi = 0; };
     // The tier this value belongs to on this kind of item (T1 is the best). Nothing if the value fits several.
     std::optional<Tier> tierOf(const QString &itemClass, const QString &text) const;
+    QStringList texts(const QString &itemClass) const { return m_tiers.value(itemClass).keys(); } // "# to maximum Life"
 private:
     ModInfo();
     struct Row { int tier; QVector<std::pair<double, double>> ranges; };

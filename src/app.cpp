@@ -5,11 +5,13 @@
 #include <QDebug>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QGuiApplication>
 #include <QCursor>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLocale>
 #include <QMimeData>
 #include <QPointer>
 #include <QQuickWindow>
@@ -25,6 +27,8 @@ using namespace Qt::StringLiterals;
 
 static const QStringList kCurrencies{u"auto"_s, u"ex"_s, u"chaos"_s, u"div"_s};
 static const QStringList kListings{u"securable"_s, u"available"_s, u"any"_s, u"online"_s};
+static constexpr qint64 kCheckAge = 2 * 3600 * 1000LL; // how long checks of corruptions and unidentified uniques are kept
+static constexpr qint64 kTabletAge = 6 * 3600 * 1000LL; // the same for every tablet of a kind, and slow to change
 
 // ================================================================ Config
 
@@ -189,6 +193,7 @@ static bool isPermanent(const QString &league) { return league == "Standard"_L1 
 
 App::App(QObject *parent) : QObject(parent), m_data(&m_nam), m_prices(&m_nam), m_api(&m_nam, &m_prices)
 {
+    loadTablets();
     m_copyTimeout.setSingleShot(true);
     m_copyPoll.setInterval(15);
     connect(&m_copyPoll, &QTimer::timeout, this, &App::onClipboard);
@@ -284,7 +289,7 @@ bool App::start(QString *error)
     connect(&m_updater, &Updater::installed, this, [this] { m_restart.start(1000); });
     connect(&m_restart, &QTimer::timeout, this, [this] {
         // Never take something off the screen, or swallow a key press that is being worked on.
-        if (m_priceVisible || m_settingsVisible || m_stringsVisible || m_changelogVisible || m_rewardsVisible || m_waitingCopy || m_scanning || m_keyboard) return;
+        if (m_priceVisible || m_settingsVisible || m_stringsVisible || m_changelogVisible || m_cacheVisible || m_rewardsVisible || m_waitingCopy || m_scanning || m_keyboard) return;
         m_restart.stop();
         emit restartWanted();
     });
@@ -298,6 +303,7 @@ bool App::start(QString *error)
         if (!m_dragged.isEmpty()) return; // the window only lags behind the mouse
         // News stays until it is closed: in the middle of a fight the next click would take it away unread.
         if (m_changelogVisible && !m_changelogNews && !m_news.has(p)) closeChangelog();
+        if (m_cacheVisible && !m_kept.has(p)) closeCache();
         // While a string is being edited a click elsewhere, say to copy a regex from the browser, must not lose it.
         if (m_stringsVisible && !m_stringsEditing && !m_saved.has(p)) closeStrings();
         if (m_settingsVisible) {
@@ -344,7 +350,7 @@ void App::welcome()
     // The game's window still moves and resizes right after it opens, so give it a moment.
     QTimer::singleShot(1000, this, [this] {
         if (!m_game->gameActive()) return;
-        if (hasNews() && !m_changelogVisible && !m_priceVisible && !m_rewardsVisible && !m_settingsVisible && !m_stringsVisible) { openChangelog(); m_changelogNews = true; }
+        if (hasNews() && !m_changelogVisible && !m_priceVisible && !m_rewardsVisible && !m_settingsVisible && !m_stringsVisible && !m_cacheVisible) { openChangelog(); m_changelogNews = true; }
         if (m_welcomed || m_welcome.isActive()) return;
         m_gameArea = m_game->geometry();
         placeScale(m_gameArea);
@@ -366,7 +372,7 @@ void App::endWelcome(bool seen)
 void App::updateWatch()
 {
     dropWindow(); // one that closes while it is being dragged never hears of the mouse button
-    if (m_game) m_game->watchDismiss(m_priceVisible || m_settingsVisible || m_rewardsVisible || m_stringsVisible || m_changelogVisible);
+    if (m_game) m_game->watchDismiss(m_priceVisible || m_settingsVisible || m_rewardsVisible || m_stringsVisible || m_changelogVisible || m_cacheVisible);
 }
 
 void App::setStatus(const QString &s, bool busy)
@@ -382,6 +388,7 @@ void App::onHotkey(const QString &name)
     endWelcome(true); // they know the keys
     m_prices.refreshIfStale();
     closeChangelog(!m_changelogNews || m_changelogShown.elapsed() > 5000);
+    closeCache();
     if (name == "strings"_L1) {
         if (m_stringsVisible) closeStrings(); else openStrings();
         return;
@@ -572,20 +579,27 @@ void App::updatePairs()
 
 void App::loadCheck()
 {
-    const QString key = canIdentify() ? u"identify|"_s + m_league + u'|' + config.listing + u'|' + m_spec.item.name + u'|' + m_spec.item.base : m_corruptions.isEmpty() ? u"-"_s : m_league + QString::fromUtf8(QJsonDocument(m_spec.toJson()).toJson(QJsonDocument::Compact)) + QString::number(m_corruptions.last().sockets);
+    const QString key = isTablet() ? u"tablet|"_s + m_league + u'|' + m_spec.item.base : canIdentify() ? u"identify|"_s + m_league + u'|' + config.listing + u'|' + m_spec.item.name + u'|' + m_spec.item.base : m_corruptions.isEmpty() ? u"-"_s : m_league + QString::fromUtf8(QJsonDocument(m_spec.toJson()).toJson(QJsonDocument::Compact)) + QString::number(m_corruptions.last().sockets);
     if (key == m_checkKey) return;
     m_checkKey = key;
     m_api.cancelLook();
     m_checkError.clear();
+    if (isTablet()) {
+        const auto known = m_tablets.constFind(key);
+        m_tablet = known != m_tablets.constEnd() && QDateTime::currentMSecsSinceEpoch() - known->at < kTabletAge ? known->check : TabletCheck();
+        m_checkStarted = m_tablet.done();
+        updateSurvey();
+        return;
+    }
     if (canIdentify()) {
         const auto known = m_identified.constFind(key);
-        m_checkStarted = known != m_identified.constEnd() && QDateTime::currentMSecsSinceEpoch() - known->at < 2 * 3600 * 1000LL;
+        m_checkStarted = known != m_identified.constEnd() && QDateTime::currentMSecsSinceEpoch() - known->at < kCheckAge;
         m_identify = m_checkStarted ? known->check : IdentifyCheck();
         updateSurvey();
         return;
     }
     const auto known = m_checked.constFind(key);
-    m_checkStarted = known != m_checked.constEnd() && QDateTime::currentMSecsSinceEpoch() - known->at < 2 * 3600 * 1000LL;
+    m_checkStarted = known != m_checked.constEnd() && QDateTime::currentMSecsSinceEpoch() - known->at < kCheckAge;
     m_check = m_checkStarted ? known->check : CorruptionCheck();
     updateSurvey();
 }
@@ -651,8 +665,106 @@ void App::updateIdentify()
     emit surveyChanged();
 }
 
+// ---------------------------------------------------------------- tablets: which modifiers are wanted?
+
+void App::loadTablets()
+{
+    QFile f(cacheDir() + u"/tablets.json"_s);
+    if (!f.open(QIODevice::ReadOnly)) return;
+    const QJsonObject all = QJsonDocument::fromJson(f.readAll()).object();
+    for (auto it = all.begin(); it != all.end(); ++it) {
+        const qint64 at = it.value()["at"_L1].toInteger();
+        if (QDateTime::currentMSecsSinceEpoch() - at < kTabletAge) m_tablets.insert(it.key(), {TabletCheck::fromJson(it.value()["check"_L1].toObject()), at});
+    }
+}
+
+void App::saveTablets() const
+{
+    QJsonObject all;
+    for (auto it = m_tablets.cbegin(); it != m_tablets.cend(); ++it)
+        if (it->check.done() && QDateTime::currentMSecsSinceEpoch() - it->at < kTabletAge) all[it.key()] = QJsonObject{{"at"_L1, it->at}, {"check"_L1, it->check.toJson()}};
+    QSaveFile f(cacheDir() + u"/tablets.json"_s);
+    if (f.open(QIODevice::WriteOnly)) { f.write(QJsonDocument(all).toJson(QJsonDocument::Compact)); f.commit(); }
+}
+
+void App::stepTablet()
+{
+    updateTablet();
+    if (m_tablet.step()) m_tablets.insert(m_checkKey, {m_tablet, QDateTime::currentMSecsSinceEpoch()});
+    if (m_tablet.done()) { saveTablets(); return; }
+    m_api.look(m_tablet.query(), m_tablet.pages(), 0.8, [this](const QVector<TradeApi::Seen> &listings, int, const QString &error) {
+        if (!error.isEmpty()) { m_checkError = error; updateTablet(); return; }
+        m_tablet.take(listings);
+        stepTablet();
+    });
+}
+
+void App::updateTablet()
+{
+    const double cheap = m_tablet.cheap(), least = 2 * m_prices.currencyInDiv(u"chaos"_s);
+    const bool done = m_checkStarted && m_tablet.done();
+    const Item &item = m_spec.item;
+    const bool blank = item.unknownMods.isEmpty() && std::all_of(item.mods.begin(), item.mods.end(), [](const Mod &m) { return m.type == "implicit"_L1; });
+    struct Row { int index; TabletCheck::Want want; bool mine, worth; };
+    QVector<Row> rows;
+    for (int i = 0; m_checkStarted && i < m_tablet.wants().size(); ++i)
+        if (const auto &w = m_tablet.wants()[i]; w.priced) rows << Row{i, w, TabletCheck::has(m_spec, w), m_tablet.worth(w, least)};
+    std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.want.div > b.want.div; });
+
+    QVariantList list;
+    double best = 0;
+    bool any = false, unclear = false;
+    int dull = 0;
+    for (const Row &r : rows) {
+        const bool few = r.want.seen < TabletCheck::kEnough;
+        if (r.mine && r.worth) best = std::max(best, r.want.div);
+        any |= r.worth;
+        unclear |= r.mine && few;
+        if (!r.worth && !r.mine) { ++dull; continue; }
+        const double times = cheap > 0 ? r.want.div / cheap : 0;
+        list << QVariantMap{{u"index"_s, r.index}, {u"text"_s, r.want.text + (r.mine ? u" (yours)"_s : QString())}, {u"known"_s, true}, {u"few"_s, few}, {u"best"_s, r.mine && r.worth}, {u"shown"_s, false},
+                            {u"price"_s, r.want.div > 0 ? u"~ "_s + m_prices.format(r.want.div) : QString()},
+                            {u"note"_s, !r.want.seen ? u"none listed"_s : few ? u"only %1"_s.arg(r.want.seen) : !r.worth ? u"no gain"_s : times > 0 ? u"x%1"_s.arg(qRound(times)) : QString()}};
+    }
+    QString headline;
+    QStringList verdict;
+    if (done) {
+        if (!any) {
+            headline = u"Nothing stands out"_s;
+            verdict << u"No high roll and no pair of modifiers sells for clearly more on this kind of tablet."_s;
+        } else if (best > 0) {
+            headline = u"Keep it"_s;
+            verdict << u"Others like it start at ~ %1."_s.arg(m_prices.format(best));
+        } else if (item.unidentified) verdict << u"Look for these once it is identified."_s;
+        else if (blank) verdict << u"Roll for these."_s;
+        else if (unclear) {
+            headline = u"Can't tell"_s;
+            verdict << u"Too few like it are for sale to compare."_s;
+        } else {
+            headline = u"Nothing wanted on it"_s;
+            verdict << (item.corrupted || item.mirrored ? u"These are what sells."_s : u"Reroll it for one of these."_s);
+        }
+        if (cheap > 0) verdict << u"Any other goes for ~ %1."_s.arg(m_prices.format(cheap));
+        if (any && dull) verdict << u"%1 more looked at add nothing."_s.arg(dull);
+        if (any) verdict << u"Click one to find it in your stash."_s;
+    }
+    m_survey = {{u"headline"_s, headline}, {u"verdict"_s, verdict.join(u' ')}, {u"offer"_s, !m_checkStarted}, {u"rows"_s, list}, {u"button"_s, u"What's wanted?"_s},
+                {u"hint"_s, u"the modifiers that sell for more, up to %1 searches"_s.arg(TabletCheck().steps())},
+                {u"progress"_s, m_checkStarted && !done ? m_checkWait ? u"Trade site rate limit, continuing in %1s"_s.arg(m_checkWait) : u"Comparing tablets, search %1 of up to %2…"_s.arg(m_tablet.step() + 1).arg(m_tablet.steps()) : QString()},
+                {u"error"_s, done ? QString() : m_checkError}};
+    emit surveyChanged();
+}
+
 void App::runSurvey()
 {
+    if (isTablet()) {
+        if (m_league.isEmpty() || (m_checkStarted && m_checkError.isEmpty())) return;
+        if (!m_tablet.step()) m_tablet = TabletCheck(m_spec, [this](const QString &id) { return m_stats.betterOf(id); }); // otherwise go on where it stopped
+        m_checkStarted = true;
+        m_checkError.clear();
+        stepTablet();
+        return;
+    }
     if (canIdentify()) {
         if (m_league.isEmpty()) return;
         if (!m_checkStarted) {
@@ -741,6 +853,14 @@ void App::updateCorruptions()
 
 void App::showSurveyRow(int index)
 {
+    if (isTablet()) {
+        if (!m_tablet.done() || index < 0 || index >= m_tablet.wants().size()) return;
+        QString text = u'"' + m_spec.item.base + u'"';
+        for (const QString &words : m_tablet.wants()[index].find) text += u" \"%1\""_s.arg(words);
+        closePanel();
+        putIntoGame(text, true);
+        return;
+    }
     if (!m_corruptions.isEmpty()) {
         if (index < 0 || index >= m_corruptions.size()) return;
         m_shownCorruption = m_shownCorruption == index ? -1 : index; // a second click goes back
@@ -794,7 +914,7 @@ void App::saveConfig() { config.save(); }
 
 Place *App::place(const QString &name)
 {
-    return name == "price"_L1 ? &m_price : name == "settings"_L1 ? &m_settings : name == "strings"_L1 ? &m_saved : name == "changelog"_L1 ? &m_news : nullptr;
+    return name == "price"_L1 ? &m_price : name == "settings"_L1 ? &m_settings : name == "strings"_L1 ? &m_saved : name == "changelog"_L1 ? &m_news : name == "cache"_L1 ? &m_kept : nullptr;
 }
 
 void App::putWindow(const QString &name, const QRect &automatic, const QRect &game)
@@ -1061,6 +1181,90 @@ void App::closeChangelog(bool read)
     updateWatch();
 }
 
+// ---------------------------------------------------------------- cache overview
+
+static QString ago(qint64 msecs)
+{
+    const qint64 min = (QDateTime::currentMSecsSinceEpoch() - msecs) / 60000;
+    return min < 1 ? u"just now"_s : min < 60 ? u"%1 min ago"_s.arg(min) : min < 48 * 60 ? u"%1 h ago"_s.arg(min / 60) : u"%1 days ago"_s.arg(min / (24 * 60));
+}
+
+QVariantMap App::cache() const
+{
+    const QDir dir(cacheDir());
+    qint64 total = 0;
+    QVariantList disk, memory;
+    // The size of some files and folders, and when the oldest of them was written.
+    auto onDisk = [&](const QString &name, const QStringList &paths, auto detail) {
+        qint64 size = 0, oldest = 0;
+        int files = 0;
+        auto add = [&](const QFileInfo &f) {
+            size += f.size();
+            ++files;
+            const qint64 at = f.lastModified().toMSecsSinceEpoch();
+            oldest = oldest ? std::min(oldest, at) : at;
+        };
+        for (const QString &path : paths) {
+            const QFileInfo f(dir.filePath(path));
+            if (f.isFile()) add(f);
+            else if (f.isDir()) for (QDirIterator it(f.filePath(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();) { it.next(); add(it.fileInfo()); }
+        }
+        total += size;
+        disk << QVariantMap{{u"name"_s, name}, {u"size"_s, files ? QLocale::c().formattedDataSize(size, 1, QLocale::DataSizeSIFormat) : u"empty"_s},
+                            {u"detail"_s, files ? detail(files, ago(oldest)) : QString()}};
+    };
+    auto inMemory = [&](const QString &name, int count, const QString &detail) {
+        memory << QVariantMap{{u"name"_s, name}, {u"size"_s, count ? QString::number(count) : u"empty"_s}, {u"detail"_s, detail}};
+    };
+
+    onDisk(u"Prices"_s, {u"prices.json"_s}, [&](int, const QString &) {
+        const qint64 at = m_prices.updatedAt();
+        return u"%1 from poe.ninja, %2. Fetched again after 30 min."_s.arg(m_prices.items()).arg(at ? ago(at) : u"not complete yet"_s);
+    });
+    onDisk(u"Gems and jewel pairs"_s, {u"quotes.json"_s}, [&](int, const QString &) { return u"%1 prices from the trade site. Each is kept for 2 h."_s.arg(m_api.quotesKept()); });
+    onDisk(u"Wanted on tablets"_s, {u"tablets.json"_s}, [&](int, const QString &) {
+        const auto kept = std::count_if(m_tablets.begin(), m_tablets.end(), [](const CheckedTablet &t) { return t.check.done() && QDateTime::currentMSecsSinceEpoch() - t.at < kTabletAge; });
+        return u"Results of \"What's wanted?\" for %1 kinds of tablets. Each is kept for 6 h."_s.arg(kept);
+    });
+    onDisk(u"Items and modifiers"_s, {u"items.json"_s, u"static.json"_s, u"stats.json"_s}, [](int, const QString &age) { return u"Lists of the trade site, %1. Renewed at the start of the app after a day."_s.arg(age); });
+    onDisk(u"Leagues"_s, {u"leagues.json"_s}, [&](int, const QString &age) { return u"%1 leagues, %2. Renewed at the start of the app after 1 h."_s.arg(m_data.leagues.size()).arg(age); });
+    onDisk(u"Pictures"_s, {u"pictures"_s}, [](int files, const QString &) { return u"%1 pictures of uniques. Kept up to 30 MB, then the oldest go."_s.arg(files); });
+    onDisk(u"Windows"_s, {u"qmlcache"_s}, [](int, const QString &) { return u"Prepared by Qt, so that the app starts faster."_s; });
+    onDisk(u"Convert hints"_s, {u"alerts.json"_s}, [](int, const QString &) { return u"Which ones you were told, so that they don't repeat."_s; });
+    onDisk(u"Last unread screenshot"_s, {u"last-miss.png"_s}, [](int, const QString &age) { return u"From %1, when no rewards were found. Replaced by the next one."_s.arg(age); });
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    auto fresh = [now](const auto &checks) { return int(std::count_if(checks.begin(), checks.end(), [now](const auto &c) { return now - c.at < kCheckAge; })); };
+    inMemory(u"Searches"_s, m_api.searchesKept(), u"Price checks with their listings. Each is kept for 5 min."_s);
+    inMemory(u"Price histories"_s, m_prices.historiesKept(), u"The last 30 days of a currency. Each is kept for 30 min."_s);
+    inMemory(u"Corruption checks"_s, fresh(m_checked), u"Each is kept for 2 h."_s);
+    inMemory(u"Unidentified uniques"_s, fresh(m_identified), u"Results of \"Identify it?\". Each is kept for 2 h."_s);
+
+    return {{u"total"_s, QLocale::c().formattedDataSize(total, 1, QLocale::DataSizeSIFormat)},
+            {u"groups"_s, QVariantList{QVariantMap{{u"title"_s, u"On disk"_s}, {u"rows"_s, disk}}, QVariantMap{{u"title"_s, u"Until the app closes"_s}, {u"rows"_s, memory}}}}};
+}
+
+void App::openCache()
+{
+    closeAll();
+    const QRect g = m_game && m_game->gameFound() ? m_game->geometry() : QGuiApplication::primaryScreen()->geometry();
+    placeScale(g);
+    const int width = int(440 * m_scale);
+    putWindow(u"cache"_s, QRect(g.center().x() - width / 2, g.top() + int(g.height() * 0.15), width, int(g.height() * 0.7)), g);
+    m_cacheVisible = true;
+    emit changed();
+    emit cacheChanged();
+    updateWatch();
+}
+
+void App::closeCache()
+{
+    if (!m_cacheVisible) return;
+    m_cacheVisible = false;
+    emit cacheChanged();
+    updateWatch();
+}
+
 // ---------------------------------------------------------------- saved strings
 
 QVariantList App::strings() const
@@ -1117,12 +1321,18 @@ bool App::removeString(int index)
 void App::useString(int index, bool search)
 {
     if (index < 0 || index >= m_strings.all().size()) return;
+    const QString text = m_strings.all()[index].text;
+    closeStrings();
+    putIntoGame(text, search);
+}
+
+void App::putIntoGame(const QString &text, bool search)
+{
     m_waitingCopy = false;
     m_copyTimeout.stop();
     m_copyPoll.stop();
     // It stays in the clipboard, so it can also be pasted by hand.
-    QGuiApplication::clipboard()->setText(m_strings.all()[index].text);
-    closeStrings();
+    QGuiApplication::clipboard()->setText(text);
     pasteWhenReady(search, 25);
 }
 
@@ -1140,6 +1350,7 @@ void App::pasteWhenReady(bool search, int tries)
 void App::openSettings()
 {
     closeStrings();
+    closeCache();
     const QRect g = m_game && m_game->gameFound() ? m_game->geometry() : QGuiApplication::primaryScreen()->geometry();
     placeScale(g);
     const int width = int(440 * m_scale);
@@ -1170,6 +1381,7 @@ void App::closeAll()
     closePanel();
     closeStrings();
     closeChangelog(!m_changelogNews || m_changelogShown.elapsed() > 5000); // switching away at once isn't reading it
+    closeCache();
     hideRewards();
 }
 

@@ -6,6 +6,7 @@ QtObject {
     property var settings: SettingsPanel {}
     property var strings: StringsPanel {}
     property var changelog: ChangelogPanel {}
+    property var cache: CachePanel {}
     property var rewards: RewardLabels {}
     property var welcome: Welcome {}
 }

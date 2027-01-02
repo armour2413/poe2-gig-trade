@@ -61,6 +61,8 @@ public:
     double currencyInDiv(const QString &tradeTag) const; // 0 if unknown
     double exaltedPerDiv() const { return m_exalted; }
     int size() const { return int(m_prices.size()); }
+    int items() const;                                   // as size(), but a unique counts once
+    int historiesKept() const;                           // those that won't be fetched again yet
     qint64 updatedAt() const { return m_updated; }
     void setCurrency(const QString &c) { m_currency = c; } // "auto", "ex", "chaos" or "div"
     QString format(double div) const;                    // "1.4 div" / "23 ex"; auto picks by size
@@ -104,6 +106,8 @@ public:
     void warmUp();
     void search(const QJsonObject &query);
     void cancel() { ++m_generation; }
+    int searchesKept() const;                    // those that are answered without asking again
+    int quotesKept() const;                      // of all leagues
     QString browserUrl() const;
 
     // Prices looked up in the background, a few at a time: gems, which poe.ninja doesn't list, and pairs of jewel

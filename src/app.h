@@ -7,6 +7,7 @@
 #include "query.h"
 #include "runepanel.h"
 #include "savedstrings.h"
+#include "tabletcheck.h"
 #include "updater.h"
 #include <QAbstractListModel>
 #include <QElapsedTimer>
@@ -96,6 +97,9 @@ class App : public QObject {
     Q_PROPERTY(bool changelogVisible READ changelogVisible NOTIFY changelogChanged)
     Q_PROPERTY(QRect changelogArea READ changelogArea NOTIFY placesChanged)
     Q_PROPERTY(int newEntries READ newEntries NOTIFY changelogChanged)
+    Q_PROPERTY(bool cacheVisible READ cacheVisible NOTIFY cacheChanged)
+    Q_PROPERTY(QRect cacheArea READ cacheArea NOTIFY placesChanged)
+    Q_PROPERTY(QVariantMap cache READ cache NOTIFY cacheChanged)
     Q_PROPERTY(bool stringsVisible READ stringsVisible NOTIFY stringsChanged)
     Q_PROPERTY(QRect stringsArea READ stringsArea NOTIFY placesChanged)
     Q_PROPERTY(QVariantList strings READ strings NOTIFY stringsEdited)
@@ -168,6 +172,13 @@ public:
     Q_INVOKABLE void openChangelog();
     Q_INVOKABLE void closeChangelog(bool read = true);
 
+    bool cacheVisible() const { return m_cacheVisible; }
+    QRect cacheArea() const { return m_kept.area; }
+    // { total, groups: [{ title, rows: [{ name, size, detail }] }] }, as it is right now
+    QVariantMap cache() const;
+    Q_INVOKABLE void openCache();
+    Q_INVOKABLE void closeCache();
+
     bool stringsVisible() const { return m_stringsVisible; }
     QRect stringsArea() const { return m_saved.area; }
     QVariantList strings() const;
@@ -190,7 +201,7 @@ public:
     Q_INVOKABLE void showSurveyRow(int index);   // search for one of them, at this item's rolls
     Q_INVOKABLE void wantKeyboard(QObject *window);
     Q_INVOKABLE void releaseKeyboard();
-    // The windows by name: price, settings, strings, changelog.
+    // The windows by name: price, settings, strings, changelog, cache.
     Q_INVOKABLE void setWindowHeight(const QString &name, int h);
     Q_INVOKABLE void grabWindow(const QString &name);    // the title was pressed
     void dragWindow();                                   // the mouse moved since
@@ -219,6 +230,7 @@ signals:
     void stringsChanged();
     void placesChanged();
     void changelogChanged();
+    void cacheChanged();                         // also emitted by its window now and then, to keep the ages right
     void restartWanted();                        // an update is in place and nobody is using the app
     void stringsEdited();
     void leaguesChanged();
@@ -240,12 +252,18 @@ private:
     bool canIdentify() const;
     void stepIdentify();
     void updateIdentify();
-    void updateSurvey() { if (canIdentify()) updateIdentify(); else if (m_corruptions.isEmpty()) updatePairs(); else updateCorruptions(); }
+    bool isTablet() const { return TabletCheck::applies(m_spec.item); }
+    void stepTablet();
+    void updateTablet();
+    void loadTablets();
+    void saveTablets() const;
+    void updateSurvey() { if (canIdentify()) updateIdentify(); else if (isTablet()) updateTablet(); else if (m_corruptions.isEmpty()) updatePairs(); else updateCorruptions(); }
     void updateListings();
     void placeScale(const QRect &game);
     Place *place(const QString &name);
     void putWindow(const QString &name, const QRect &automatic, const QRect &game);
     void keepInside(Place &p);
+    void putIntoGame(const QString &text, bool search);
     void pasteWhenReady(bool search, int tries);
     QString bindHotkeys();                       // returns a problem to show, or nothing
     const Price *priceOf(const Item &item) const;
@@ -284,6 +302,9 @@ private:
     struct Identified { IdentifyCheck check; qint64 at = 0; };
     QHash<QString, Identified> m_identified;     // as well
     IdentifyCheck m_identify;
+    struct CheckedTablet { TabletCheck check; qint64 at = 0; };
+    QHash<QString, CheckedTablet> m_tablets;     // also unfinished ones, to go on with; finished ones are kept on disk
+    TabletCheck m_tablet;
     QString m_checkKey, m_checkError;
     bool m_checkStarted = false;
     int m_checkWait = 0;                         // seconds, for the rate limit
@@ -292,7 +313,7 @@ private:
     QElapsedTimer m_clock;
     QString m_league, m_status, m_summary, m_rewardNote;
     QString m_itemText, m_settingsNote, m_historyUnit;
-    Place m_price, m_settings, m_saved, m_news;
+    Place m_price, m_settings, m_saved, m_news, m_kept;
     QRect m_bounds;                              // the game, when a window was last placed
     QString m_dragged;
     QPoint m_dragFrom, m_dragOffset;
@@ -308,6 +329,7 @@ private:
     QElapsedTimer m_changelogShown;
     SavedStrings m_strings;
     bool m_stringsVisible = false, m_stringsEditing = false;
+    bool m_cacheVisible = false;
     bool m_settingsVisible = false, m_rebuild = false, m_research = false;
     QVariantMap m_itemInfo;
     QStringList m_uniques;                       // an unidentified unique is one of these

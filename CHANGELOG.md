@@ -3,6 +3,14 @@
 Versions are named after the Path of Exile 2 version they are made for, followed by a build number: `1.0.1-4` is the
 fourth build for Path of Exile 2 1.0.1.
 
+## 1.0.1-8 (2027-01-02)
+
+### Added
+- "What's wanted?" on tablets: which high rolls and pairs of modifiers make that kind of tablet sell for more, and whether
+  yours has one. Click one to find it in your stash. Works on blank tablets too, to know what to roll for.
+- Cache overview, from the settings: what the app keeps so that it doesn't have to ask again, how old it is, how long it is
+  kept, and how much room it takes.
+
 ## 1.0.1-7 (2027-01-01)
 
 ### Added

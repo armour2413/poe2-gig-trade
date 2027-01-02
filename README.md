@@ -90,6 +90,9 @@ saved to `~/.config/poe2-gig-trade/config.json`. If you edit that file by hand, 
 | Update when the app starts | `autoUpdate` | `true` or `false` |
 | Hotkeys | `priceKey`, `expeditionKey`, `stringsKey`, `settingsKey` | Active only in the game. Nearly any key works; keys you type with need `Ctrl` or `Alt`. The file uses X11 key names: `Ctrl+Tab`, `Alt+space`, `Ctrl+Prior` (Page Up) |
 
+**Cache** in the settings shows what the app keeps so that it doesn't have to ask again: how old it is, how long it is kept,
+and how much room it takes. The files are in `~/.cache/poe2-gig-trade`.
+
 ## Where prices come from
 
 - **Official trade site** (`pathofexile.com/api/trade2`): rares, uniques, gems, maps and bases. The headline price is the
@@ -131,6 +134,17 @@ it goes for unidentified, identified with any roll, and with a good roll of each
 by how likely that is. This takes up to 8 searches, and is remembered for two hours. It is a rough estimate: it uses asking
 prices, assumes every roll is equally likely, and doesn't know which rolls matter only together. For uniques with random
 modifiers, such as Heart of the Well, there is no average, so it says that it's a gamble.
+
+## Tablets
+
+**What's wanted?** shows what makes a kind of tablet, such as Breach Tablets, sell for more, and whether yours has it: high
+rolls of one modifier (the best fifth or so), and pairs of modifiers at any roll. It compares what is on cheap ones with what
+is on those from 1 and from 5 divine, then looks up the price of what stands out: up to 13 searches, for tablets with all 10
+uses. The answer is the same for every tablet of that kind, so it is remembered for six hours, also after a restart. Click a
+line to find such tablets in your open stash.
+
+It only looks at instant buyouts, whatever you chose in the settings: sellers who are away leave behind what is priced too
+high to sell. These are low asking prices from a sample, so something that is rarely listed can be missed.
 
 ## Price history and convert hints
 

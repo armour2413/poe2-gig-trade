@@ -355,6 +355,16 @@ QStringList PriceDb::uniquesOn(const QString &base) const
     return names;
 }
 
+int PriceDb::items() const
+{
+    return int(std::count_if(m_prices.keyBegin(), m_prices.keyEnd(), [](const QString &key) { return !key.contains(u'|'); }));
+}
+
+int PriceDb::historiesKept() const
+{
+    return int(std::count_if(m_history.begin(), m_history.end(), [](const Stored &s) { return !s.data.isEmpty() && now() - s.at < kPriceTtl; }));
+}
+
 QString PriceDb::pictureOf(const QString &name, const QString &base) const
 {
     const QString exact = m_pictures.value(name + u'|' + base);
@@ -390,6 +400,7 @@ QString PriceDb::format(double div) const
 
 static const QString kTrade = u"https://www.pathofexile.com"_s;
 static constexpr int kPage = 10, kShown = 20;
+static constexpr qint64 kSearchAge = 5 * 60 * 1000;
 
 TradeApi::TradeApi(QNetworkAccessManager *nam, const PriceDb *prices, QObject *parent) : QObject(parent), m_nam(nam), m_prices(prices) { loadQuotes(); }
 
@@ -414,7 +425,7 @@ void TradeApi::search(const QJsonObject &query)
     const int gen = ++m_generation;
     const QByteArray body = QJsonDocument(query).toJson(QJsonDocument::Compact);
     const QByteArray key = m_league.toUtf8() + '\n' + body;
-    if (const auto c = m_cache.constFind(key); c != m_cache.constEnd() && c->complete && now() - c->at < 5 * 60 * 1000) {
+    if (const auto c = m_cache.constFind(key); c != m_cache.constEnd() && c->complete && now() - c->at < kSearchAge) {
         m_queryId = c->id;
         emit results(c->listings, c->total, true);
         return;
@@ -495,6 +506,16 @@ QVariantMap TradeApi::toListing(const QJsonObject &result) const
 // ---------------------------------------------------------------- background prices
 
 static constexpr qint64 kQuoteAge = 2 * 3600 * 1000LL;
+
+int TradeApi::searchesKept() const
+{
+    return int(std::count_if(m_cache.begin(), m_cache.end(), [](const Cached &c) { return c.complete && now() - c.at < kSearchAge; }));
+}
+
+int TradeApi::quotesKept() const
+{
+    return int(std::count_if(m_quotes.begin(), m_quotes.end(), [](const Stored &s) { return now() - s.at <= kQuoteAge; }));
+}
 
 TradeApi::Quote TradeApi::quote(const QString &key) const
 {

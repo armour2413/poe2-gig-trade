@@ -252,7 +252,7 @@ Window {
             font.pixelSize: Theme.px(13)
         }
 
-        // Jewels: what every two of the modifiers go for. Uniques: what each corruption goes for.
+        // Jewels: what every two of the modifiers go for. Uniques: what each corruption goes for. Tablets: what sells.
         Item {
             readonly property bool button: !!app.survey.offer || !!app.survey.error
             visible: button || !!app.survey.progress

@@ -148,8 +148,14 @@ Window {
         }
         Item {
             width: parent.width; height: Theme.px(25)
-            Label { anchors.verticalCenter: parent.verticalCenter; text: "Version " + app.version + (app.updateNote ? "  ·  " + app.updateNote : ""); color: Theme.dim }
-            Chip { anchors.right: parent.right; text: "What's new"; onClicked: app.openChangelog() }
+            Label { anchors.verticalCenter: parent.verticalCenter; width: parent.width - more.width - Theme.px(8); text: "Version " + app.version + (app.updateNote ? "  ·  " + app.updateNote : ""); color: Theme.dim }
+            Row {
+                id: more
+                anchors.right: parent.right
+                spacing: Theme.px(6)
+                Chip { text: "Cache"; onClicked: app.openCache() }
+                Chip { text: "What's new"; onClicked: app.openChangelog() }
+            }
         }
         Hint { text: "Saved automatically. Shortcuts of your desktop, such as Alt+Tab, can't be used here." }
         Hint { text: "Drag a window by its title to move it. Double-click the title to put it back." }

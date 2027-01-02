@@ -2,6 +2,7 @@
 #include "gamelink.h"
 #include "gamefont.h"
 #include "modinfo.h"
+#include "tabletcheck.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPainter>
@@ -782,6 +783,136 @@ private slots:
         c.load();
         QVERIFY(!c.places.contains(u"strings"_s) && c.places.contains(u"settings"_s));
         QFile::remove(Config::path());
+        QStandardPaths::setTestModeEnabled(false);
+    }
+    void tabletSearchWords()
+    {
+        QCOMPARE(TabletCheck::pattern(u"56% increased Quantity of Hiveblood found in Map"_s), u"Hiveblood"_s);
+        QCOMPARE(TabletCheck::pattern(u"13% increased Effectiveness"_s.prepend(u"Monsters have "_s)), u"Monsters have [\\d.]+% increased Effectiveness"_s);
+        QCOMPARE(TabletCheck::pattern(u"30-60% increased Quantity of Hiveblood found in Map"_s), u"Hiveblood"_s);
+        // Only some rolls.
+        const QRegularExpression high(TabletCheck::rollPattern(u"54-60% increased Quantity of Hiveblood found in Map"_s));
+        QVERIFY(high.match(u"54% increased Quantity of Hiveblood found in Map"_s).hasMatch() && high.match(u"60% increased Quantity of Hiveblood found in Map"_s).hasMatch());
+        QVERIFY(!high.match(u"53% increased Quantity of Hiveblood found in Map"_s).hasMatch() && !high.match(u"60% increased Quantity of Wombgifts found in Map"_s).hasMatch());
+        QVERIFY(QRegularExpression(TabletCheck::rollPattern(u"Monsters have 14-15% increased Effectiveness"_s)).match(u"Monsters have 15% increased Effectiveness"_s).hasMatch());
+        // Every modifier is found by its words, however many it adds, and no other one is.
+        const QStringList all = ModInfo::instance().texts(u"Tablet"_s);
+        QVERIFY(all.size() > 50);
+        auto shown = [](QString s, int n) {
+            s.replace(u"# additional"_s, n == 1 ? u"an additional"_s : u"2 additional"_s);
+            if (n == 1) { s.replace(u"additional Rare Monsters"_s, u"additional Rare Monster"_s).replace(u"additional Rare Chests"_s, u"additional Rare Chest"_s).replace(u"additional Shrines"_s, u"additional Shrine"_s).replace(u"additional Essences"_s, u"additional Essence"_s).replace(u"additional Strongboxes"_s, u"additional Strongbox"_s).replace(u"additional Azmeri Spirits"_s, u"additional Azmeri Spirit"_s); }
+            return s.replace(u'#', u"25"_s);
+        };
+        for (const QString &mod : all)
+            for (const int n : {1, 2}) {
+                const QRegularExpression words(TabletCheck::pattern(shown(mod, n)), QRegularExpression::CaseInsensitiveOption);
+                QVERIFY2(words.isValid(), qPrintable(mod));
+                for (const QString &other : all) {
+                    // The one that is part of another. That is only on Abyss Tablets, and the search is for one kind.
+                    if (mod == "Monsters have #% increased Effectiveness"_L1 && other.startsWith("Abyssal Monsters have"_L1)) continue;
+                    const bool same = other == mod || (mod.contains("additional Azmeri"_L1) && other.contains("additional Azmeri"_L1));
+                    for (const int k : {1, 2}) QVERIFY2(words.match(shown(other, k)).hasMatch() == same, qPrintable(words.pattern() + u" / "_s + other));
+                }
+            }
+    }
+    void tabletCheck()
+    {
+        const auto mine = ItemParser(stats, catalog).parse(u"Item Class: Tablet\nRarity: Magic\nTreasurer's Breach Tablet\n--------\nItem Level: 80\n--------\n{ Implicit Modifier }\nAdds an Otherworldy Breach to a Map\n4 uses remaining\n--------\n{ Prefix Modifier \"Treasurer's\" (Tier: 1) }\nMap contains 3(2-3) additional Rare Chests\n"_s);
+        QVERIFY(mine && TabletCheck::applies(*mine));
+        QVERIFY(!TabletCheck::applies(item(u"MagicItem"_s)));
+        const auto up = [](const QString &) { return 1; };
+        TabletCheck c(buildSearch(*mine, 10), up);
+        using Mod = TradeApi::SeenMod;
+        const Mod hive{u"explicit.hive"_s, u"56% increased Quantity of Hiveblood found in Map"_s, {{30, 60}}}, womb{u"explicit.womb"_s, u"31% increased Quantity of Wombgifts found in Map"_s, {{30, 60}}},
+                  gold{u"explicit.gold"_s, u"26% increased Gold found in Map"_s, {{25, 35}}};
+        auto listed = [](double div, int n, const QVector<Mod> &mods) { QVector<TradeApi::Seen> v; for (int i = 0; i < n; ++i) v << TradeApi::Seen{QString::number(i), div, {}, mods}; return v; };
+        auto query = [&] { return c.query()["query"_L1].toObject(); };
+        auto least = [&] { return query()["filters"_L1]["trade_filters"_L1]["filters"_L1]["price"_L1]["min"_L1].toDouble(); };
+        // Any fresh tablet of this kind: neither its own modifier nor its used state matters.
+        QCOMPARE(query()["type"_L1].toString(), u"Breach Tablet"_s);
+        QCOMPARE(query()["status"_L1]["option"_L1].toString(), u"securable"_s); // whatever the setting is
+        QCOMPARE(query()["stats"_L1][0]["filters"_L1].toArray().size(), 1);
+        QCOMPARE(query()["stats"_L1][0]["filters"_L1][0]["value"_L1]["min"_L1].toDouble(), 10.);
+        QCOMPARE(least(), 0.);
+        c.take(listed(0.05, 10, {gold}) + listed(0.05, 5, {}));
+        QCOMPARE(least(), 1.);
+        c.take(listed(1, 10, {hive, womb}) + listed(1, 10, {gold}));
+        QCOMPARE(least(), 5.);
+        c.take(listed(5, 10, {hive, womb}));
+        // Gold is as common on cheap ones. Two high rolls and the pair are left.
+        QCOMPARE(c.wants().size(), 3);
+        QCOMPARE(c.steps(), 6);
+        while (!c.done()) {
+            const QJsonArray f = query()["stats"_L1][0]["filters"_L1].toArray();
+            if (f.size() == 3) { QVERIFY(!f[1].toObject().contains("value"_L1)); c.take(listed(1.4, 10, {hive, womb})); }
+            else { QCOMPARE(f[1].toObject()["value"_L1]["min"_L1].toDouble(), 54.); c.take(listed(f[1].toObject()["id"_L1].toString() == hive.id ? 0.3 : 0.06, 10, {hive})); }
+        }
+        auto want = [](const TabletCheck &t, const QStringList &ids) { for (const auto &w : t.wants()) if (w.ids == ids) return w; return TabletCheck::Want(); };
+        const auto pair = want(c, {hive.id, womb.id}), high = want(c, {hive.id}), dull = want(c, {womb.id});
+        QCOMPARE(pair.text, u"Quantity of Hiveblood found + Quantity of Wombgifts found"_s);
+        QCOMPARE(high.text, u"54-60% increased Quantity of Hiveblood found in Map"_s);
+        QCOMPARE(pair.find.size(), 2);
+        QVERIFY(c.worth(pair, 0.1) && c.worth(high, 0.1) && !c.worth(dull, 0.001));
+        QVERIFY(!c.worth(high, 1));              // too small a difference
+
+        SearchSpec own;                          // whether a tablet has it, and rolled high enough
+        own.filters.resize(1);
+        own.filters[0].ids = QStringList{hive.id};
+        own.filters[0].value = 50;
+        QVERIFY(!TabletCheck::has(own, high) && !TabletCheck::has(own, pair));
+        own.filters[0].value = 54;
+        QVERIFY(TabletCheck::has(own, high));
+        own.filters << own.filters[0];
+        own.filters[1].ids = QStringList{womb.id};
+        QVERIFY(TabletCheck::has(own, pair) && !TabletCheck::has(own, TabletCheck::Want()));
+
+        const TabletCheck again = TabletCheck::fromJson(QJsonDocument::fromJson(QJsonDocument(c.toJson()).toJson()).object());
+        QVERIFY(again.done() && again.step() == c.step() && again.cheap() == c.cheap());
+        const auto kept = want(again, {hive.id});
+        QVERIFY(kept.div == 0.3 && kept.seen == 10 && kept.rolled && kept.least && kept.bound == 54 && kept.find == high.find && kept.priced);
+        TabletCheck none(buildSearch(*mine, 10), up); // nothing for sale
+        for (int i = 0; i < TabletCheck::kSamples; ++i) none.take({});
+        QVERIFY(none.done() && none.wants().isEmpty());
+    }
+    void cacheOverview()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        QDir(cacheDir()).removeRecursively();
+        auto write = [](const QString &name, const QByteArray &data) { QFile f(cacheDir() + u'/' + name); return f.open(QIODevice::WriteOnly) && f.write(data) == data.size(); };
+        auto row = [](const App &app, const QString &name) {
+            for (const QVariant &g : app.cache()[u"groups"_s].toList())
+                for (const QVariant &r : g.toMap()[u"rows"_s].toList()) if (r.toMap()[u"name"_s] == name) return r.toMap();
+            return QVariantMap();
+        };
+        {
+            App app;
+            QCOMPARE(row(app, u"Prices"_s)[u"size"_s].toString(), u"empty"_s);
+            QCOMPARE(row(app, u"Searches"_s)[u"size"_s].toString(), u"empty"_s);
+        }
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        // One quote that still counts and one that is too old.
+        QVERIFY(write(u"quotes.json"_s, QJsonDocument(QJsonObject{{"L|a|1"_L1, QJsonArray{1.5, 3, now - 1000}}, {"L|b|1"_L1, QJsonArray{1.5, 3, now - 3 * 3600 * 1000LL}}}).toJson()));
+        QVERIFY(QDir(cacheDir()).mkpath(u"pictures/data8/1"_s));
+        QVERIFY(write(u"pictures/data8/1/a.d"_s, QByteArray(1500, 'x')));
+        QVERIFY(write(u"pictures/data8/1/b.d"_s, QByteArray(500, 'x')));
+        QVERIFY(write(u"leagues.json"_s, "{}"));
+        {
+            QFile f(cacheDir() + u"/leagues.json"_s);
+            QVERIFY(f.open(QIODevice::ReadWrite) && f.setFileTime(QDateTime::currentDateTime().addSecs(-3 * 3600 - 60), QFileDevice::FileModificationTime));
+        }
+        App app;
+        QCOMPARE(row(app, u"Pictures"_s)[u"size"_s].toString(), u"2.0 kB"_s);
+        QVERIFY(row(app, u"Pictures"_s)[u"detail"_s].toString().startsWith(u"2 pictures"_s));
+        QVERIFY(row(app, u"Gems and jewel pairs"_s)[u"detail"_s].toString().startsWith(u"1 prices"_s));
+        QVERIFY(row(app, u"Leagues"_s)[u"detail"_s].toString().contains(u"3 h ago"_s));
+
+        app.openSettings();
+        app.openCache();
+        QVERIFY(app.cacheVisible() && !app.settingsVisible());
+        QVERIFY(!app.cacheArea().isEmpty());
+        app.openSettings();                      // and back
+        QVERIFY(!app.cacheVisible() && app.settingsVisible());
+        QDir(cacheDir()).removeRecursively();
         QStandardPaths::setTestModeEnabled(false);
     }
     void hotkeyNames()
