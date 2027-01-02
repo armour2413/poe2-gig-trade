@@ -326,6 +326,73 @@ private slots:
             QVERIFY(s.toJson()["query"_L1]["stats"_L1][0]["filters"_L1].toArray().isEmpty());
         }
     }
+    void sameModifierTwice()
+    {
+        const QString top = u"Item Class: Rings\nRarity: %1\nDoom Loop\nIron Ring\n--------\nItem Level: 80\n--------\n"_s;
+        const QString both = u"{ Prefix Modifier \"Magpie's\" (Tier: 1) — Drop }\n18(16-19)% increased Rarity of Items found\n{ Suffix Modifier \"of Raiding\" (Tier: 3) — Drop }\n10(8-11)% increased Rarity of Items found\n"_s;
+        SearchSpec s = buildSearch(*ItemParser(stats, catalog).parse(top.arg(u"Rare"_s) + both), 10);
+        int row = -1;
+        for (int i = 0; i < s.filters.size(); ++i) if (s.filters[i].parts == 2) row = i;
+        QVERIFY(row >= 0);
+        QVERIFY(s.filters[row].label.startsWith(u"28%"_s) && s.filters[row].tiers == (QVector<int>{1, 3}));
+        QVERIFY(s.filters[row + 1].part && s.filters[row + 2].part && !s.filters[row + 1].enabled && !s.filters[row + 2].enabled);
+        QVERIFY(s.filters[row + 1].label.startsWith(u"18%"_s) && s.filters[row + 1].tiers == QVector<int>{1});
+        QVERIFY(s.filters[row + 2].label.startsWith(u"10%"_s) && s.filters[row + 2].tiers == QVector<int>{3});
+        FilterModel m;
+        m.reset(s.filters);
+        for (int i = 0; i < m.filters.size(); ++i) if (m.filters[i].enabled) m.toggle(i);
+        auto mins = [&] {
+            s.filters = m.filters;
+            QList<int> out;
+            for (const auto v : s.toJson()["query"_L1]["stats"_L1][0]["filters"_L1].toArray()) out << v["value"_L1]["min"_L1].toInt();
+            return out;
+        };
+        m.toggle(row);
+        QCOMPARE(mins(), QList<int>{25});
+        m.toggle(row + 1);                       // just one of them, instead of both
+        QVERIFY(!m.filters[row].enabled);
+        QCOMPARE(mins(), QList<int>{16});
+        m.setBound(row + 1, u"17"_s);
+        QCOMPARE(mins(), QList<int>{17});
+        m.setBound(row + 2, u"10"_s);             // and the other: one number, as the site adds them up
+        QCOMPARE(mins(), QList<int>{27});
+        m.toggle(row);
+        QVERIFY(!m.filters[row + 1].enabled && !m.filters[row + 2].enabled);
+        // On a base only the good one counts.
+        s = buildSearch(*ItemParser(stats, catalog).parse(QString(top.arg(u"Magic"_s)).replace(u"Doom Loop\nIron Ring"_s, u"Iron Ring"_s) + both), 10);
+        m.reset(s.filters);
+        m.toggle(0);
+        QCOMPARE(mins(), QList<int>{16});
+        // Within a total too: two life modifiers are two lines.
+        s = buildSearch(*ItemParser(stats, catalog).parse(top.arg(u"Rare"_s) + u"{ Prefix Modifier \"A\" (Tier: 1) — Life }\n+100 to maximum Life\n{ Desecrated Suffix Modifier \"of B\" (Tier: 2) — Life }\n+50 to maximum Life\n"_s), 10);
+        QVERIFY(std::any_of(s.filters.begin(), s.filters.end(), [](const Filter &f) { return f.parts == 2 && f.label.contains(u"150"_s); }));
+    }
+    void elementalDps()
+    {
+        const QString text = QString::fromUtf8(read(u"items/MagicItem.txt"_s));
+        const QString rare = QString(text).replace(u"Rarity: Magic\nCrackling Temple Maul of the Brute"_s, u"Rarity: Rare\nDoom Loop\nTemple Maul"_s) + u"\n{ Prefix Modifier \"Icy\" (Tier: 3) — Cold }\nAdds 20(18-22) to 30(28-34) Cold Damage\n"_s;
+        SearchSpec s = buildSearch(*ItemParser(stats, catalog).parse(rare), 10);
+        int row = -1;
+        for (int i = 0; i < s.filters.size(); ++i) if (s.filters[i].key == "edps"_L1) row = i;
+        QVERIFY(row >= 0);
+        QCOMPARE(s.filters[row].parts, 2);
+        QVERIFY(s.filters[row + 1].part && s.filters[row + 1].label.contains(u"Lightning"_s) && s.filters[row + 2].part && s.filters[row + 2].label.contains(u"Cold"_s));
+        FilterModel m;
+        m.reset(s.filters);
+        for (int i = 0; i < m.filters.size(); ++i) if (m.filters[i].enabled) m.toggle(i);
+        m.toggle(row);
+        m.toggle(row + 2);                       // the cold damage instead of the DPS
+        QVERIFY(!m.filters[row].enabled && m.filters[row + 2].enabled);
+        s.filters = m.filters;
+        const QJsonObject q = s.toJson()["query"_L1].toObject();
+        QVERIFY(!QJsonDocument(q).toJson().contains("edps"));
+        const QJsonArray mods = q["stats"_L1][0]["filters"_L1].toArray();
+        QCOMPARE(mods.size(), 1);
+        QCOMPARE(mods[0]["id"_L1].toString(), u"explicit.stat_1037193709"_s);
+        QVERIFY(mods[0]["value"_L1]["min"_L1].toDouble() > 18 && mods[0]["value"_L1]["min"_L1].toDouble() <= 25); // the site compares the average
+        // A weapon without such a modifier has nothing to unfold.
+        for (const Filter &f : buildSearch(item(u"HighDamageRareItem"_s), 10).filters) QVERIFY(f.kind != Filter::Property || !f.parts);
+    }
     void typingCounts()
     {
         FilterModel m;

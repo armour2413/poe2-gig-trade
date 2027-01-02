@@ -3,6 +3,13 @@
 Versions are named after the Path of Exile 2 version they are made for, followed by a build number: `1.0.1-4` is the
 fourth build for Path of Exile 2 1.0.1.
 
+## 1.0.1-13 (2027-01-02)
+
+### Added
+- A modifier that an item has twice, such as Rarity of Items found as a prefix and as a suffix, unfolds with a click on ▾.
+  You can then pick just one of the two, or change the number of each.
+- "Elemental DPS" on weapons unfolds as well, into its fire, cold and lightning modifiers.
+
 ## 1.0.1-12 (2027-01-02)
 
 ### Added

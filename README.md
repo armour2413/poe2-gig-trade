@@ -17,6 +17,9 @@ The search repeats by itself, unless you turned automatic searches off: then cli
 The badges show each modifier's tier, T1 being the best; totals show the tiers of the modifiers they consist of.
 "3 empty modifiers" limits the search to items with room for at least that many more. Click to turn it on, scroll to change it.
 A total such as "total Elemental Resistance" unfolds with a click on ▾, to search for single resistances instead.
+"Elemental DPS" on weapons unfolds into its fire, cold and lightning modifiers; the site has no DPS for a single element.
+So does a modifier that the item has twice. The trade site only knows their sum: one of them alone finds items with at least
+that much in total, and both are searched for as one number.
 
 ### Saved strings
 

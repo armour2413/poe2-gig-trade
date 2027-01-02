@@ -160,8 +160,8 @@ SearchSpec buildSearch(const Item &item, double range)
     }
 
     // --- modifiers: merge identical stats
-    struct Merged { Mod mod; bool used = false; QVector<int> tiers; };
-    QVector<Merged> mods, inTotals;
+    struct Merged { Mod mod; bool used = false; QVector<int> tiers; QVector<Mod> from = {}; }; // from: if there are several
+    QVector<Merged> mods, inTotals, elemental;    // the last: behind the elemental DPS
     const auto mark = [](Filter &f, const QVector<int> &tiers) {
         f.tiers << tiers;
         std::sort(f.tiers.begin(), f.tiers.end());
@@ -173,18 +173,22 @@ SearchSpec buildSearch(const Item &item, double range)
         if (!unique && !endgame && ((item.isWeapon() && localWeapon.contains(m.stat.ref)) || (item.isArmour() && localArmour.contains(m.stat.ref))))
             for (Filter &f : out) if (f.kind == Filter::Property && feeds(m.stat.ref, f.key)) mark(f, tiers);
         const bool inTotal = !unique && !endgame && ((item.isWeapon() && localWeapon.contains(m.stat.ref)) || (item.isArmour() && localArmour.contains(m.stat.ref)));
-        if (inTotal && (!craftable || m.type == "implicit"_L1 || m.type == "rune"_L1 || m.type == "enchant"_L1)) continue;
+        const bool element = inTotal && item.isWeapon() && feeds(m.stat.ref, u"edps"_s);
+        if (inTotal && !element && (!craftable || m.type == "implicit"_L1 || m.type == "rune"_L1 || m.type == "enchant"_L1)) continue;
         // Fractured/desecrated/crafted mods are searched as the plain modifier where one exists.
         Mod mod = m;
         QString type = mod.type;
         if ((type == "fractured"_L1 || type == "desecrated"_L1 || type == "crafted"_L1) && mod.stat.ids.contains(u"explicit"_s)) type = u"explicit"_s;
         if (!mod.stat.ids.contains(type)) type = mod.stat.ids.contains(u"sanctum"_s) ? u"sanctum"_s : u"explicit"_s;
         mod.type = type;
+        if (element) { elemental << Merged{mod, false, tiers}; continue; }
         if (inTotal) { inTotals << Merged{mod, false, tiers}; continue; }
         auto same = std::find_if(mods.begin(), mods.end(), [&](const Merged &x) {
             return x.mod.stat.ref == mod.stat.ref && x.mod.type == type && x.mod.hasRoll && mod.hasRoll && !mod.stat.option && x.mod.matcher.negate == mod.matcher.negate; });
         if (same == mods.end()) { mods << Merged{mod, false, tiers}; continue; }
         same->tiers << tiers;
+        if (same->from.isEmpty()) same->from << same->mod;
+        same->from << mod;
         Mod &t = same->mod;
         t.value += mod.value; t.lo += mod.lo; t.hi += mod.hi;
         t.hasBounds = t.hasBounds || mod.hasBounds;
@@ -225,6 +229,26 @@ SearchSpec buildSearch(const Item &item, double range)
         return f;
     };
 
+    // One by one, where the item has the same modifier twice, such as a prefix and a suffix.
+    const auto partsOf = [&](const Merged &x) {
+        QVector<Filter> parts;
+        for (const Mod &m : x.from.isEmpty() ? QVector<Mod>{x.mod} : x.from) {
+            Filter p = line(x.from.isEmpty() ? x : Merged{m, false, m.tier && !unique && !jewel ? QVector<int>{m.tier} : QVector<int>()});
+            p.part = true;
+            if (!p.ids.isEmpty()) parts << p;
+        }
+        return parts;
+    };
+
+    // The trade site has no DPS of a single element, but it does know the modifiers.
+    for (qsizetype i = 0; i < out.size(); ++i) {
+        if (out[i].key != "edps"_L1) continue;
+        QVector<Filter> parts;
+        for (const Merged &x : std::as_const(elemental)) parts << partsOf(x);
+        out[i].parts = int(parts.size());
+        for (const Filter &p : std::as_const(parts)) out.insert(++i, p);
+    }
+
     // --- pseudo totals
     if (!unique && !endgame && item.category != "Sanctum Relic"_L1 && item.category != "Jewel"_L1 && item.category != "Charm"_L1 && item.category != "Flask"_L1) {
         for (const PseudoRule &rule : pseudoRules()) {
@@ -251,12 +275,7 @@ SearchSpec buildSearch(const Item &item, double range)
             f.enabled = rule.enabled && !onlyImplicit;
             // The modifiers behind the total. Even a single one is a different search: a total also finds other elements.
             QVector<Filter> parts;
-            for (Merged *m : sources) {
-                Filter p = line(*m);
-                if (p.ids.isEmpty()) continue;
-                p.part = true;
-                parts << p;
-            }
+            for (const Merged *m : sources) parts << partsOf(*m);
             f.parts = int(parts.size());
             out << f << parts;
         }
@@ -279,7 +298,11 @@ SearchSpec buildSearch(const Item &item, double range)
             f.enabled = m.type == "explicit"_L1 && (key || (m.tier > 0 && m.tier <= 2 && autoMods > 0 && !isFiller(m.stat.ref)));
             if (f.enabled && !key) --autoMods;
         }
-        out << f;
+        // The lines of uniques are sorted below, and their modifiers don't come twice.
+        const QVector<Filter> parts = unique || x.from.isEmpty() ? QVector<Filter>() : partsOf(x);
+        f.parts = int(parts.size());
+        if (f.parts) f.craft = false;             // "Search base" picks the good ones among them
+        out << f << parts;
     }
 
     for (const Merged &x : std::as_const(inTotals)) {
@@ -307,7 +330,7 @@ SearchSpec buildSearch(const Item &item, double range)
     // --- jewels: there is hardly ever one with the same modifiers, so look for those that share all but one
     if (jewel && !unique) {
         int mods = 0;
-        for (Filter *f : stats()) if ((f->enabled = f->tag.isEmpty())) ++mods;
+        for (Filter *f : stats()) if ((f->enabled = f->tag.isEmpty() && !f->part)) ++mods;
         if (mods >= 3) prop({}, u"match"_s, u"Mods in common"_s, mods - 1, true, false, true);
     }
 
@@ -346,14 +369,23 @@ QJsonObject SearchSpec::toJson() const
     const bool unique = item.rarity == "Unique"_L1;
     bool useBase = unique || item.tradeCategory.isEmpty(), wantCorrupted = false, craft = false;
     int ticked = 0, match = 0;
+    // The site adds up what an item has of the same modifier. Two that are ticked one by one are a search for their sum.
+    QVector<Filter> wanted;
     for (const Filter &f : filters) {
+        if (f.part && f.enabled && f.hasValue) {
+            const auto same = std::find_if(wanted.begin(), wanted.end(), [&](const Filter &x) { return x.part && x.enabled && x.hasValue && x.ids == f.ids && x.isMin == f.isMin && x.sign == f.sign; });
+            if (same != wanted.end()) { same->bound += f.bound; continue; }
+        }
+        wanted << f;
+    }
+    for (const Filter &f : std::as_const(wanted)) {
         if (f.kind == Filter::StatFilter && f.enabled) ++ticked;
         if (f.key == "match"_L1 && f.enabled) match = int(f.bound);
     }
     const bool some = match > 0 && match < ticked;    // any `match` of the ticked modifiers
     QJsonArray any;
 
-    for (const Filter &f : filters) {
+    for (const Filter &f : std::as_const(wanted)) {
         if (f.kind == Filter::Toggle) {
             if (!f.enabled) continue;
             if (f.key == "base"_L1) useBase = true;
@@ -424,7 +456,7 @@ QVector<ModPair> jewelPairs(const SearchSpec &spec)
     if (spec.item.category != "Jewel"_L1 || spec.item.rarity == "Unique"_L1) return {};
     QVector<int> rows;
     for (int i = 0; i < spec.filters.size(); ++i)
-        if (const Filter &f = spec.filters[i]; f.kind == Filter::StatFilter && f.tag.isEmpty() && rows.size() < 5) rows << i;
+        if (const Filter &f = spec.filters[i]; f.kind == Filter::StatFilter && f.tag.isEmpty() && !f.part && rows.size() < 5) rows << i;
     if (rows.size() < 3) return {};
     // "15% increased Attack Speed" -> "Attack Speed"
     auto name = [](QString s) {
